@@ -8,6 +8,12 @@ apply while the page is open. Returning to Tasks starts with «Все» again.
 The Todoist source is shown explicitly on the Tasks page. No public endpoint,
 VPS relay, Caddy change or AliceTG_Bot configuration is required.
 
+Voice task capture is a separate request: [Alice → Todoist Inbox](ALICE_TODOIST_INBOX.md),
+[issue #384](https://github.com/decorum-guy/artem-control-center/issues/384).
+The requested bare phrase is blocked by the absence of arbitrary spoken text
+in the existing YandexStation scenario path. Existing Todoist writes do not
+establish a working microphone-to-task integration.
+
 ## Discovery and topology
 
 - Fetched `origin/main`: `2e2b663174680ab6f7441f651b6b4af9a8f401ad`.

@@ -378,6 +378,7 @@ Mac success не является Windows hardware acceptance. Hardware-dependen
 - [docs/TV_ACCESS.md](docs/TV_ACCESS.md) — доступ к телевизору с Mac через SSH Samsung и ADB, снимки `screencap`, живой `tv-mirror`/`scrcpy` и границы подтверждения экрана; прочитать перед диагностикой или приёмкой ТВ.
 - [docs/PRODUCTION_DIAGNOSTICS.md](docs/PRODUCTION_DIAGNOSTICS.md) — read-only Samsung/VPS diagnostics, Calendar/Planning freshness, refresh UI semantics и portrait widget fallback.
 - [docs/TODOIST_TASKS.md](docs/TODOIST_TASKS.md) — отдельный Todoist task provider и защищённые write-gates; он не заменяет Planning «Дела»/Calendar.
+- [docs/ALICE_TODOIST_INBOX.md](docs/ALICE_TODOIST_INBOX.md) — проверка голосового добавления во Входящие, issue #384: `yandex_scenario.value` не содержит исходную произнесённую фразу; не объявлять функцию готовой без подтверждённого источника текста.
 - [issue #322](https://github.com/decorum-guy/artem-control-center/issues/322) — portrait 9:16 acceptance и сохранение landscape layouts.
 - [agent-telegram](https://github.com/decorum-guy/agent-telegram) — существующий канал связи, когда владелец выбрал Telegram для текущего задания. Явный выбор чата и ограничения на уведомления имеют приоритет; отсутствие Telegram не блокирует независимую работу. Порядок — [RULES.md](RULES.md) §0.
 
