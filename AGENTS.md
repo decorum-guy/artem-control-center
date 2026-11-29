@@ -379,6 +379,7 @@ Mac success не является Windows hardware acceptance. Hardware-dependen
 - [docs/PRODUCTION_DIAGNOSTICS.md](docs/PRODUCTION_DIAGNOSTICS.md) — read-only Samsung/VPS diagnostics, Calendar/Planning freshness, refresh UI semantics и portrait widget fallback.
 - [docs/TODOIST_TASKS.md](docs/TODOIST_TASKS.md) — отдельный Todoist task provider и защищённые write-gates; он не заменяет Planning «Дела»/Calendar.
 - [docs/ALICE_TODOIST_INBOX.md](docs/ALICE_TODOIST_INBOX.md) — проверка голосового добавления во Входящие, issue #384: `yandex_scenario.value` не содержит исходную произнесённую фразу; не объявлять функцию готовой без подтверждённого источника текста.
+- [Локальное исследование Mini 2 ASR](docs/prompts/LOCAL_ALICE_TRANSCRIPT_RESEARCH.md) — новое поручение владельца на исследование firmware/root/внутреннего IPC; опубликованный опыт другой колонки не заменяет сверку точной модели/прошивки и живую приёмку. Полномочия относятся к этому поручению, не ко всем будущим заданиям.
 - [issue #322](https://github.com/decorum-guy/artem-control-center/issues/322) — portrait 9:16 acceptance и сохранение landscape layouts.
 - [agent-telegram](https://github.com/decorum-guy/agent-telegram) — существующий канал связи, когда владелец выбрал Telegram для текущего задания. Явный выбор чата и ограничения на уведомления имеют приоритет; отсутствие Telegram не блокирует независимую работу. Порядок — [RULES.md](RULES.md) §0.
 

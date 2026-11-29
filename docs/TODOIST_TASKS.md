@@ -13,6 +13,9 @@ Voice task capture is a separate request: [Alice → Todoist Inbox](ALICE_TODOIS
 The requested bare phrase is blocked by the absence of arbitrary spoken text
 in the existing YandexStation scenario path. Existing Todoist writes do not
 establish a working microphone-to-task integration.
+The owner subsequently authorized [local firmware/root/IPC research](prompts/LOCAL_ALICE_TRANSCRIPT_RESEARCH.md).
+Published Mini 2 results are recorded in the [source matrix](discovery/ALICE_TRANSCRIPT_SOURCES_2026_11_29.md);
+they do not establish compatibility with the owner's actual firmware.
 
 ## Discovery and topology
 
