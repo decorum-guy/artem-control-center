@@ -1,7 +1,7 @@
 """Expose only the physical TV screen and audio controls."""
 
 from homeassistant.components.media_player import (
-    MediaPlayerDeviceClass, MediaPlayerEntity, MediaPlayerEntityFeature, MediaPlayerState,
+    ATTR_MEDIA_VOLUME_MUTED, MediaPlayerDeviceClass, MediaPlayerEntity, MediaPlayerEntityFeature, MediaPlayerState,
 )
 
 from . import DOMAIN, execute_native
@@ -43,7 +43,12 @@ class NativeTelevision(MediaPlayerEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"volume_percent": self.gateway.snapshot.get("volume_percent")}
+        attributes = {"volume_percent": self.gateway.snapshot.get("volume_percent")}
+        # HA's MediaPlayerEntity omits the audio attributes while off. The
+        # executor switches only the display, so audio can still be observed.
+        if self.is_volume_muted is not None:
+            attributes[ATTR_MEDIA_VOLUME_MUTED] = self.is_volume_muted
+        return attributes
 
     async def async_turn_on(self):
         await execute_native(self.gateway, "screen-on")
