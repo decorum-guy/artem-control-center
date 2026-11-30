@@ -34,6 +34,7 @@ REPOS = {
 SUCCESS = {"deployed", "up_to_date"}
 KNOWN_FAILURE = {"rolled_back", "failed_healthy"}
 MAX_BODY = 512 * 1024
+PUBLIC_API_BUDGET = 50
 
 
 class Blocked(Exception):
@@ -66,10 +67,11 @@ def load_config(path):
             raise ValueError()
         if not Path(config["state_directory"]).is_absolute():
             raise ValueError()
+        token = config["github_token_file"]
+        if token is not None and (not isinstance(token, str) or not Path(token).is_absolute()):
+            raise ValueError()
         ids = set()
         for target in config["targets"]:
-            if should_stop():
-                break
             kind = target["id"]
             if kind not in REPOS or kind in ids:
                 raise ValueError()
@@ -104,18 +106,23 @@ def load_config(path):
 
 
 class GitHub:
-    def __init__(self, token_file):
+    def __init__(self, token_file, public_state=None):
         self.token_file = token_file
+        self.public_state = public_state if token_file is None else None
         self.opener = build_opener(NoRedirect())
 
     def get(self, path):
         if not path.startswith("/repos/") or ".." in path or "\n" in path:
             raise Blocked("invalid_github_path")
-        request = Request("https://api.github.com" + path, headers={
-            "Authorization": "Bearer " + secret(self.token_file),
+        headers = {
             "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "Artem-Control-Center-Auto-Deploy/1",
-        })
+        }
+        if self.token_file is not None:
+            headers["Authorization"] = "Bearer " + secret(self.token_file)
+        elif self.public_state is None or not self.public_state.reserve_public_request():
+            raise Blocked("github_public_rate_limited")
+        request = Request("https://api.github.com" + path, headers=headers)
         try:
             with self.opener.open(request, timeout=15) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
@@ -130,6 +137,8 @@ class GitHub:
         repo = self.get(base)
         if repo.get("id") != target["repository_id"] or repo.get("full_name") != target["repository"]:
             raise Blocked("repository_identity_mismatch")
+        if self.public_state is not None and repo.get("private") is not False:
+            raise Blocked("github_token_required")
         if repo.get("archived") or repo.get("disabled") or repo.get("default_branch") != "main":
             raise Blocked("repository_not_active_main")
         result = self.get(base + "/branches/main")
@@ -215,6 +224,8 @@ class State:
             db.execute("CREATE TABLE IF NOT EXISTS targets (id TEXT PRIMARY KEY, revision TEXT, status TEXT NOT NULL, reason TEXT, updated REAL NOT NULL, installed_revision TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS attempts (target TEXT, revision TEXT, status TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY(target, revision))")
             db.execute("CREATE TABLE IF NOT EXISTS deliveries (id TEXT PRIMARY KEY, received REAL NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS public_requests (at REAL NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS public_polls (id INTEGER PRIMARY KEY, at REAL NOT NULL)")
         if os.name != "nt":
             self.path.chmod(0o600)
 
@@ -274,6 +285,27 @@ class State:
     def status(self):
         with self.connect() as db:
             return [dict(row) for row in db.execute("SELECT * FROM targets ORDER BY id")]
+
+    def reserve_public_request(self):
+        with self.connect() as db:
+            now = time.time()
+            db.execute("DELETE FROM public_requests WHERE at <= ?", (now - 3600,))
+            if db.execute("SELECT COUNT(*) FROM public_requests").fetchone()[0] >= PUBLIC_API_BUDGET:
+                return False
+            db.execute("INSERT INTO public_requests VALUES (?)", (now,))
+            return True
+
+    def reserve_public_poll(self, enabled_count):
+        # Reserve headroom for the exact-SHA checks and their final revalidation.
+        interval = 300 if enabled_count == 1 else 600
+        with self.connect() as db:
+            now = time.time()
+            cursor = db.execute(
+                "INSERT INTO public_polls VALUES (1, ?) ON CONFLICT(id) DO UPDATE "
+                "SET at=excluded.at WHERE excluded.at - public_polls.at >= ?",
+                (now, interval),
+            )
+            return cursor.rowcount == 1
 
 
 @contextlib.contextmanager
@@ -354,7 +386,13 @@ def reconcile(config, state, github, adapter=execute_adapter, should_stop=None):
             for row in pending:
                 state.set(row["id"], row["revision"], "uncertain", "operator_recovery_required")
             return state.status()
+        enabled_count = sum(target["enabled"] for target in config["targets"])
+        public_state = getattr(github, "public_state", None)
+        if enabled_count and public_state is not None and not public_state.reserve_public_poll(enabled_count):
+            return state.status()
         for target in config["targets"]:
+            if should_stop():
+                break
             kind = target["id"]
             previous = state.get(kind)
             if not target["enabled"]:
@@ -551,7 +589,7 @@ def main(argv=None):
                 state.transition(args.target, sha, "reset", "waiting", "operator_reset")
             result = state.status()
         else:
-            github = GitHub(config["github_token_file"])
+            github = GitHub(config["github_token_file"], public_state=state)
             if args.command == "serve":
                 serve(config, state, github)
                 return 0

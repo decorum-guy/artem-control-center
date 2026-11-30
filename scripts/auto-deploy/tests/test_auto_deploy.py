@@ -24,6 +24,7 @@ TARGET = {"id": "panel", "enabled": True, "repository": REPO, "repository_id": R
 
 class API(m.GitHub):
     def __init__(self):
+        self.public_state = None
         self.calls = []
         self.run = {"id": 12, "run_number": 7, "run_attempt": 2, "event": "push", "path": ".github/workflows/ci.yml",
                     "head_branch": "main", "head_sha": SHA, "status": "completed", "conclusion": "success",
@@ -48,6 +49,46 @@ class API(m.GitHub):
         if "/actions/runs/" in path:
             return copy.deepcopy(self.current or self.run)
         return {"id": self.repo_id, "full_name": REPO, "default_branch": "main", "archived": False, "disabled": False}
+
+
+class PublicGitHubTests(unittest.TestCase):
+    def test_real_config_parses_authenticated_and_public_modes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            example = {"schemaVersion": 1, "state_directory": str(root),
+                       "targets": [dict(TARGET, checkout=str(root), adapter=str(root / "adapter"))]}
+            path = root / "config.json"
+            for token in (None, str(root / "token")):
+                path.write_text(json.dumps(dict(example, github_token_file=token)), encoding="utf-8")
+                self.assertEqual(m.load_config(path)["github_token_file"], token)
+            path.write_text(json.dumps(example), encoding="utf-8")
+            with self.assertRaisesRegex(m.Blocked, "invalid_config"):
+                m.load_config(path)
+
+    def test_public_budget_survives_process_and_recovers_after_window(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(m.time, "time", return_value=3600):
+                state = m.State(root)
+                self.assertTrue(state.reserve_public_poll(1))
+                self.assertFalse(m.State(root).reserve_public_poll(1))
+                for _ in range(m.PUBLIC_API_BUDGET):
+                    self.assertTrue(state.reserve_public_request())
+                self.assertFalse(m.State(root).reserve_public_request())
+            with patch.object(m.time, "time", return_value=7201):
+                self.assertTrue(state.reserve_public_poll(1))
+                self.assertTrue(state.reserve_public_request())
+
+    def test_public_mode_sends_no_token_and_rejects_private_repository(self):
+        with tempfile.TemporaryDirectory() as root:
+            client = m.GitHub(None, m.State(root))
+            with patch.object(client.opener, "open") as opened:
+                response = opened.return_value.__enter__.return_value
+                response.read.return_value = json.dumps({
+                    "id": RID, "full_name": REPO, "default_branch": "main", "private": True,
+                }).encode()
+                with self.assertRaisesRegex(m.Blocked, "github_token_required"):
+                    client.main(TARGET)
+                self.assertFalse(opened.call_args.args[0].has_header("Authorization"))
 
 
 class GateTests(unittest.TestCase):

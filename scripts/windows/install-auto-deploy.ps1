@@ -78,8 +78,13 @@ if ([IO.Path]::GetFullPath([string]$config.state_directory) -ne $stateRoot) { th
 if ([IO.Path]::GetFullPath([string]$config.targets[0].checkout) -ne $repoRoot) { throw "Checkout path mismatch" }
 if ([IO.Path]::GetFullPath([string]$config.targets[0].adapter) -ne $adapter) { throw "Adapter path must be the stable installed copy" }
 if ([bool]$config.targets[0].enabled -ne [bool]$Enable) { throw "Config enabled flag must match explicit -Enable" }
+if ($config.PSObject.Properties.Name -notcontains 'github_token_file') { throw "Declare the GitHub token path or explicit null for public repositories" }
+$protectedFiles = @($configFile)
+if ($null -ne $config.github_token_file) {
+    Assert-ProtectedChild -Path ([string]$config.github_token_file)
+    $protectedFiles += [string]$config.github_token_file
+}
 Assert-ProtectedChild -Path $configFile
-Assert-ProtectedChild -Path ([string]$config.github_token_file)
 Assert-ProtectedChild -Path $worker
 Assert-ProtectedChild -Path $adapter
 if ($python.StartsWith($repoRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw "Choose a stable system Python outside the checkout" }
@@ -89,7 +94,7 @@ if ($null -ne $existing -and [string]$existing.State -eq "Running") { throw "Wai
 New-Item -ItemType Directory -Force -Path $stateRoot, $agentRoot | Out-Null
 Set-PrivateAcl -Path $stateRoot -Directory $true
 Set-PrivateAcl -Path $agentRoot -Directory $true
-foreach ($file in @($configFile, [string]$config.github_token_file)) {
+foreach ($file in $protectedFiles) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required protected file missing" }
     Set-PrivateAcl -Path $file -Directory $false
 }
