@@ -78,6 +78,43 @@ class PublicGitHubTests(unittest.TestCase):
                 self.assertTrue(state.reserve_public_poll(1))
                 self.assertTrue(state.reserve_public_request())
 
+    def test_partial_budget_waits_without_consuming_the_next_complete_pass(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = m.State(root)
+            with patch.object(m.time, "time", return_value=3600):
+                for _ in range(7):
+                    self.assertTrue(state.reserve_public_request())
+            with patch.object(m.time, "time", return_value=4000):
+                for _ in range(m.PUBLIC_API_BUDGET - 7):
+                    self.assertTrue(state.reserve_public_request())
+
+            api = API()
+            api.public_state = state
+            fixture_response = api.get
+
+            def public_get(path):
+                if not state.reserve_public_request():
+                    raise m.Blocked("github_public_rate_limited")
+                return dict(fixture_response(path), private=False)
+
+            api.get = public_get
+            calls = []
+            def deploy(target, revision, directory):
+                calls.append(revision)
+                return {"status": "deployed", "revision": revision}
+
+            config = {"targets": [TARGET]}
+            with patch.object(m.time, "time", return_value=7201):
+                m.reconcile(config, state, api, deploy)
+                self.assertEqual(api.calls, [])
+                self.assertEqual(calls, [])
+                self.assertEqual(state.get("panel")["reason"], "github_public_rate_limited")
+            with patch.object(m.time, "time", return_value=7601):
+                m.reconcile(config, state, api, deploy)
+                self.assertEqual(calls, [SHA])
+                self.assertEqual(len(api.calls), 8)
+                self.assertEqual(state.get("panel")["status"], "deployed")
+
     def test_public_mode_sends_no_token_and_rejects_private_repository(self):
         with tempfile.TemporaryDirectory() as root:
             client = m.GitHub(None, m.State(root))
