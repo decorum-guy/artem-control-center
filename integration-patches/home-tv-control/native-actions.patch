@@ -1,0 +1,129 @@
+--- a/scripts/tv_executor.py
++++ b/scripts/tv_executor.py
+@@ -26,8 +26,8 @@
+                 "standard_launcher": True},
+ }
+ ACTIONS = {*KEYS, "screen-on", "screen-off", "open-app", "open-link", "saved",
+-           "navigate", "volume-set", "vpn-connect"}
+-AUDIO = {"volume-up", "volume-down", "mute", "volume-set"}
++           "navigate", "volume-set", "vpn-connect", "mute-set", "volume-percent", "youtube-start"}
++AUDIO = {"volume-up", "volume-down", "mute", "volume-set", "mute-set", "volume-percent"}
+ NAVIGATION = KEYS.keys() - AUDIO
+ MAX_NAVIGATION_KEYS = 8
+ LOG = logging.getLogger(__name__)
+@@ -277,7 +277,7 @@
+                  "settled": "not-needed"}.get(self.happ_launch, "unknown")
+                 if state.get("boot") == self.boot and self.boot else "unknown",
+         }}
+-        return {**state, "controls": {"navigationBatch": True, "connectHapp": True},
++        return {**state, "controls": {"navigationBatch": True, "connectHapp": True, "nativeHome": True},
+                 "apps": [{"id": k, "label": v["label"], "links": bool(v.get("links"))}
+                                    for k, v in self.apps.items()],
+                 "saved": [{"id": k, "label": v["label"]} for k, v in self.saved.items()],
+@@ -288,7 +288,9 @@
+             observed = self.read_audio()
+             if action == "mute":
+                 confirmed = before["muted"] is not None and observed["muted"] is not None and before["muted"] != observed["muted"]
+-            elif action == "volume-set":
++            elif action == "mute-set":
++                confirmed = observed["muted"] is target
++            elif action in {"volume-set", "volume-percent"}:
+                 confirmed = observed["volume"] == target
+             else:
+                 old, new = before["volume"], observed["volume"]
+@@ -334,7 +336,9 @@
+         action = request.get("action")
+         if not isinstance(action, str) or action not in ACTIONS:
+             raise ValueError("Unknown TV action")
+-        extra_fields = {"navigate": {"keys"}, "volume-set": {"volume"}, "vpn-connect": set()}
++        extra_fields = {"navigate": {"keys"}, "volume-set": {"volume"}, "vpn-connect": set(),
++                        "mute-set": {"muted"}, "volume-percent": {"percent", "relative"},
++                        "youtube-start": set()}
+         if set(request) - {"action"} - extra_fields.get(action, {"app", "url", "id"}):
+             raise ValueError("Unexpected TV command fields")
+         keys = request.get("keys")
+@@ -344,17 +348,28 @@
+             raise ValueError("Invalid TV navigation keys")
+         if action == "volume-set" and (type(target_volume) is not int or not 0 <= target_volume <= 1000):
+             raise ValueError("Invalid volume")
++        target_mute = request.get("muted")
++        if action == "mute-set" and type(target_mute) is not bool:
++            raise ValueError("Invalid target mute")
++        percent, relative = request.get("percent"), request.get("relative")
++        if action == "volume-percent" and (
++            type(relative) is not bool or type(percent) is not int or not (-100 if relative else 0) <= percent <= 100
++        ):
++            raise ValueError("Invalid volume percentage")
+         if not self.command_lock.acquire(blocking=False):
+             return 409, {"outcome": "busy"}
+         dispatched = False
+         try:
+-            if action in {"open-app", "open-link", "saved"}:
+-                target = self.saved.get(request.get("id")) if action == "saved" else request
++            if action in {"open-app", "open-link", "saved", "youtube-start"}:
++                if action == "youtube-start":
++                    target = {"app": "youtube"}
++                else:
++                    target = self.saved.get(request.get("id")) if action == "saved" else request
+                 if not target or target.get("app") not in self.apps:
+                     raise ValueError("Unknown app or saved action")
+                 app = self.apps[target["app"]]
+                 url = None
+-                if action != "open-app":
++                if action in {"open-link", "saved"}:
+                     if not app.get("links"):
+                         raise ValueError("App does not accept links")
+                     url = valid_url(target.get("url"), target["app"])
+@@ -380,11 +395,29 @@
+                     return 502, {"outcome": "unconfirmed"}
+                 if not before["minVolume"] <= target_volume <= before["maxVolume"]:
+                     raise ValueError("Volume outside the device range")
++            if action == "volume-percent":
++                if not before or "minVolume" not in before or before["volume"] is None:
++                    return 502, {"outcome": "unconfirmed"}
++                minimum, maximum = before["minVolume"], before["maxVolume"]
++                if not minimum <= before["volume"] <= maximum:
++                    return 502, {"outcome": "unconfirmed"}
++                steps = (abs(percent) * (maximum - minimum) + 50) // 100
++                if relative:
++                    delta = max(1, steps) * (1 if percent > 0 else -1) if percent else 0
++                    target_volume = min(maximum, max(minimum, before["volume"] + delta))
++                else:
++                    target_volume = minimum + steps
++            if action == "mute-set" and (not before or before["muted"] is None):
++                return 502, {"outcome": "unconfirmed"}
+             dispatched = True
++            if action == "mute-set":
++                if before["muted"] is not target_mute:
++                    self.tv.shell("input keyevent KEYCODE_VOLUME_MUTE", timeout=6)
++                return self.confirm_audio(action, before, target_mute)
+             if action == "navigate":
+                 self.tv.shell("input keyevent " + " ".join("KEYCODE_" + KEYS[key] for key in keys), timeout=6)
+                 return 200, {"outcome": "sent"}
+-            if action == "volume-set":
++            if action in {"volume-set", "volume-percent"}:
+                 if before["volume"] != target_volume:
+                     self.tv.shell(f"cmd media_session volume --stream 3 --set {target_volume}", timeout=6)
+                 return self.confirm_audio(action, before, target_volume)
+@@ -395,15 +428,17 @@
+                 if action in AUDIO:
+                     return self.confirm_audio(action, before) if before else (502, {"outcome": "unconfirmed"})
+                 return 200, {"outcome": "sent"}
+-            if action in {"screen-on", "screen-off"}:
+-                raw = self.tv.snapshot(action)
++            if action in {"screen-on", "screen-off", "youtube-start"}:
++                screen_action = "screen-on" if action == "youtube-start" else action
++                raw = self.tv.snapshot(screen_action)
+                 with self.state_lock:
+                     self.state = {**self.state, "availability": "online", "screen": raw["screen"],
+                                   "wakefulness": raw["wakefulness"]}
+                     self.checked = time.monotonic()
+-                if raw["screen"] != action.removeprefix("screen-"):
++                if raw["screen"] != screen_action.removeprefix("screen-"):
+                     return 502, {"outcome": "unconfirmed"}
+-                return 200, {"outcome": "confirmed", "screen": raw["screen"]}
++                if action != "youtube-start":
++                    return 200, {"outcome": "confirmed", "screen": raw["screen"]}
+             if url:
+                 command = "am start -W -a android.intent.action.VIEW -d " + shlex.quote(url)
+             else:

@@ -43,13 +43,34 @@ class TVCommand(BaseModel):
         return self
 
 
+class NativeTVCommand(BaseModel):
+    """Internal executor commands, separate from the browser and phone contract."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["screen-on", "screen-off", "youtube-start", "vpn-connect", "mute-set", "volume-percent"]
+    muted: bool | None = Field(None, strict=True)
+    percent: int | None = Field(None, strict=True, ge=-100, le=100)
+    relative: bool | None = Field(None, strict=True)
+
+    @model_validator(mode="after")
+    def check_native_fields(self):
+        if (self.action == "mute-set") != (self.muted is not None):
+            raise ValueError("Mute requires a target boolean")
+        if self.action == "volume-percent":
+            if self.relative is None or self.percent is None or (not self.relative and self.percent < 0):
+                raise ValueError("Invalid volume percentage")
+        elif self.relative is not None or self.percent is not None:
+            raise ValueError("Unexpected volume fields")
+        return self
+
+
 class TVExecutorClient:
     def __init__(self, token_file: Path | None, port: int = 38455) -> None:
         self.token_file = token_file
         self.base = f"http://127.0.0.1:{port}/v1/tv/"
         self.opener = build_opener(ProxyHandler({}))
 
-    def invoke(self, command: TVCommand | None = None) -> tuple[int, dict]:
+    def invoke(self, command: TVCommand | NativeTVCommand | None = None) -> tuple[int, dict]:
         unavailable = {"outcome": "offline"} if command else {"availability": "offline"}
         if self.token_file is None:
             return 503, unavailable

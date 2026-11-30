@@ -13,6 +13,7 @@ from urllib.parse import urlparse, urlunparse
 import httpx
 import websockets
 
+from .alice_native_devices import COMMAND_EVENT as NATIVE_COMMAND, RESULT_EVENT as NATIVE_RESULT, STATE_EVENT as NATIVE_STATE
 from .contracts import ActionDescriptor, ServicePresentation, ServiceSnapshot
 from .panel_brightness import (
     COMMAND_EVENT as PANEL_BRIGHTNESS_COMMAND_EVENT,
@@ -60,6 +61,7 @@ _STATE_CHANGED_SUBSCRIPTION_ID = 1
 _YANDEX_INTENT_SUBSCRIPTION_ID = 2
 _YANDEX_SCENARIO_SUBSCRIPTION_ID = 3
 _PANEL_BRIGHTNESS_SUBSCRIPTION_ID = 4
+_NATIVE_DEVICES_SUBSCRIPTION_ID = 5
 _MAX_PRE_ACK_EVENTS = 16
 YandexIntentHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -93,6 +95,8 @@ class HomeAssistantAdapter:
         self._on_change = on_change
         self._yandex_scenario_handler: Callable[[dict[str, Any]], None] | None = None
         self._yandex_scenario_subscribed = False
+        self._native_devices_handler: Callable[[dict[str, Any]], None] | None = None
+        self._native_devices_subscribed = False
         self._panel_brightness_handler: Callable[[dict[str, Any]], None] | None = None
         self._panel_brightness_subscribed = False
         self._yandex_intent_handler: YandexIntentHandler | None = None
@@ -122,6 +126,24 @@ class HomeAssistantAdapter:
 
     def set_yandex_scenario_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
         self._yandex_scenario_handler = handler
+
+    def set_native_devices_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
+        self._native_devices_handler = handler
+
+    @property
+    def native_devices_subscribed(self) -> bool:
+        return self._websocket_connected and self._native_devices_subscribed
+
+    async def publish_native_device_event(self, kind: str, report: dict[str, Any]) -> None:
+        if kind not in (NATIVE_RESULT, NATIVE_STATE):
+            raise ValueError("Unexpected native device event")
+        async with httpx.AsyncClient(
+            base_url=self._settings.ha_url,
+            headers={"Authorization": f"Bearer {self._settings.ha_token}"},
+            timeout=3, follow_redirects=False, trust_env=False, transport=self._transport,
+        ) as client:
+            response = await client.post(f"/api/events/{kind}", json=report)
+            response.raise_for_status()
 
     def set_panel_brightness_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
         self._panel_brightness_handler = handler
@@ -877,6 +899,14 @@ class HomeAssistantAdapter:
                 "type": "subscribe_events",
                 "event_type": PANEL_BRIGHTNESS_COMMAND_EVENT,
             }))
+        self._native_devices_subscribed = False
+        native_requested = self._native_devices_handler is not None
+        if native_requested:
+            await socket.send(json.dumps({
+                "id": _NATIVE_DEVICES_SUBSCRIPTION_ID,
+                "type": "subscribe_events",
+                "event_type": NATIVE_COMMAND,
+            }))
         for message in pre_ack_events:
             await self._handle_websocket_event(message)
         async for raw in socket:
@@ -895,6 +925,12 @@ class HomeAssistantAdapter:
                 self._panel_brightness_subscribed = message.get("success") is True
                 if not self._panel_brightness_subscribed:
                     LOGGER.warning("Panel brightness HA subscription denied")
+                continue
+            if (native_requested and isinstance(message, dict)
+                    and message.get("type") == "result" and message.get("id") == _NATIVE_DEVICES_SUBSCRIPTION_ID):
+                self._native_devices_subscribed = message.get("success") is True
+                if not self._native_devices_subscribed:
+                    LOGGER.warning("Native Alice device HA subscription denied")
                 continue
             await self._handle_websocket_event(message)
 
@@ -962,6 +998,11 @@ class HomeAssistantAdapter:
                 self._panel_brightness_handler(event)
             except Exception:
                 LOGGER.warning("Panel brightness HA event handler failed")
+
+        if (event_type == NATIVE_COMMAND and message.get("type") == "event"
+                and message.get("id") == _NATIVE_DEVICES_SUBSCRIPTION_ID
+                and self.native_devices_subscribed and self._native_devices_handler):
+            self._native_devices_handler(event)
 
     async def _dispatch_yandex_intent(self, data: dict[str, Any]) -> None:
         handler = self._yandex_intent_handler
@@ -1060,6 +1101,7 @@ class HomeAssistantAdapter:
         self._websocket_connected = False
         self._yandex_scenario_subscribed = False
         self._panel_brightness_subscribed = False
+        self._native_devices_subscribed = False
         self._yandex_intent_subscribed = False
         self._yandex_intent_status = "disabled"
         self._snapshot_confirmed_for_transport = False

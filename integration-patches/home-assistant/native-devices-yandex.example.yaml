@@ -1,0 +1,45 @@
+# Merge into the existing configuration, preserving brightness and other exports.
+artem_native_devices: {}
+yandex_smart_home:
+  filter:
+    include_entities:
+      - media_player.artem_native_tv
+      - button.artem_tv_youtube
+      - button.artem_tv_vpn
+      - button.artem_asus_wake
+  entity_config:
+    media_player.artem_native_tv:
+      name: Телевизор
+      type: devices.types.media_device.tv
+      custom_ranges:
+        volume:
+          state_entity_id: media_player.artem_native_tv
+          state_attribute: volume_percent
+          set_value:
+            action: artem_native_devices.set_tv_volume
+            data:
+              percent: "{{ value }}"
+              relative: false
+          increase_value:
+            action: artem_native_devices.set_tv_volume
+            data:
+              percent: "{{ value }}"
+              relative: true
+          decrease_value:
+            action: artem_native_devices.set_tv_volume
+            data:
+              percent: "{{ value }}"
+              relative: true
+          range:
+            min: 0
+            max: 100
+            precision: 1
+    button.artem_tv_youtube:
+      name: YouTube на телевизоре
+      turn_off: false
+    button.artem_tv_vpn:
+      name: VPN телевизора
+      turn_off: false
+    button.artem_asus_wake:
+      name: ASUS
+      turn_off: false

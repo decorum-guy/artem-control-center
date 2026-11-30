@@ -100,6 +100,9 @@ class YandexRogVoiceBridge:
         if action_id is None or not self._settings.rog_g703_alice_enabled:
             return
 
+        if action_id == ROG_G703_WAKE_ACTION and self._settings.alice_native_devices_enabled:
+            return
+
         availability = self._executor.availability(action_id)
         if not availability.get("allowed"):
             await self._responder.respond_to_yandex_intent(
