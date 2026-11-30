@@ -142,7 +142,7 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
       <label className="calendar-editor__field"><span className="calendar-editor__field-label">Заметки <small>необязательно</small></span><textarea value={form.notes} maxLength={4000} rows={2} onChange={(change) => setForm({ ...form, notes: change.target.value })} /></label>
       <p className="calendar-editor__timezone">Часовой пояс: {form.timezone}</p>
       {validation.error && form.title.trim() && <p className="calendar-editor__error" role="status">{validation.error}</p>}
-      {conflict && <div className="calendar-editor__conflict" role="alert"><strong>Событие изменилось</strong><p>Перечитайте актуальную запись перед сохранением.</p><button type="button" className="planning-secondary-button" onClick={() => void onReload()}>Перечитать событие</button></div>}
+      {conflict && <div className="calendar-editor__conflict" role="alert"><strong>Перечитайте событие</strong><p>Перед сохранением нужна актуальная версия записи.</p><button type="button" className="planning-secondary-button" onClick={() => void onReload()}>Перечитать событие</button></div>}
       {mode === "create" && <details className="calendar-editor__phrase" open={phraseOpen} onToggle={(event) => setPhraseOpen(event.currentTarget.open)}>
         <summary>Ввести фразой</summary>
         <div className="calendar-editor__phrase-body">

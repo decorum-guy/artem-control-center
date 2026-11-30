@@ -29,7 +29,7 @@ function event(id: string, title: string, calendarId: string, startAtUtc: string
   };
 }
 
-async function fixture(page: Page, initialMarkerStyle: "dots" | "bars" = "dots") {
+async function fixture(page: Page, initialMarkerStyle: "dots" | "bars" = "dots", providerWriter = false) {
   let sourceStale = false;
   let markerStyle = initialMarkerStyle;
   let preferencesRevision = 0;
@@ -60,6 +60,7 @@ async function fixture(page: Page, initialMarkerStyle: "dots" | "bars" = "dots")
     const snapshot = await response.json() as { planning?: Record<string, unknown> | null };
     if (snapshot.planning) {
       snapshot.planning.calendarMutationsEnabled = true;
+      snapshot.planning.providerCalendarMutationsEnabled = providerWriter;
       snapshot.planning.providerStatuses = sources;
     }
     await route.fulfill({ response, body: JSON.stringify(snapshot) });
@@ -341,4 +342,35 @@ test("HSE subscription and HSE Custom render separately and subscribed lessons s
   const detail = page.getByTestId("planning-calendar-detail");
   await expect(detail).toContainText("Только просмотр");
   await expect(detail.getByRole("button", { name: "Изменить" })).toHaveCount(0);
+});
+
+test("Editing an iCloud title sends only the changed field and the Planning version", async ({ page }) => {
+  const data = await fixture(page, "dots", true);
+  const external = data.events[1];
+  Object.assign(external, {
+    version: 7, canEdit: true, canDelete: false, providerWriteState: "writable",
+    startAtUtc: "2026-08-12T10:30:43Z", endAtUtc: "2026-08-12T11:30:18Z",
+    notes: "  Пробелы в исходном тексте  ", location: "Сохранённое место"
+  });
+  await page.route(`**/api/v1/planning/provider-events/${external.id}`, async (route) => {
+    const request = route.request();
+    const body = request.postDataJSON() as { title: string };
+    data.requests.push({ method: request.method(), id: external.id, body, ifMatch: request.headers()["if-match"] });
+    Object.assign(external, { version: 8, title: body.title });
+    await route.fulfill({ json: {
+      schemaVersion: "planning.panel.v1", kind: "object", domain: "calendar_event", object: external,
+      sourceStatus: "current", lastSyncedAt: "2026-08-12T09:00:00Z", staleAfter: "2026-08-12T09:05:00Z"
+    } });
+  });
+  await page.goto("/calendar?date=2026-08-12&theme=day");
+  await page.getByTestId("planning-calendar-event-row").filter({ hasText: "Рабочая встреча" }).tap();
+  const detail = page.getByTestId("planning-calendar-detail");
+  await expect(detail.getByRole("button", { name: "Удалить" })).toHaveCount(0);
+  await detail.getByRole("button", { name: "Изменить" }).tap();
+  await page.getByTestId("calendar-editor-title").fill("Уточнённая встреча");
+  await page.getByTestId("planning-calendar-mutation").getByRole("button", { name: "Сохранить" }).tap();
+  await expect(detail).toContainText("Уточнённая встреча");
+  expect(data.requests).toEqual([
+    { method: "PATCH", id: external.id, body: { title: "Уточнённая встреча" }, ifMatch: "7" }
+  ]);
 });
