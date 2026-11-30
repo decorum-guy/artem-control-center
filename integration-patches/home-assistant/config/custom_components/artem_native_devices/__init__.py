@@ -32,14 +32,11 @@ async def execute_native(gateway, action, **params):
 def _volume_schema(data):
     data = vol.Schema({
         vol.Required("percent"): vol.Any(int, float, str),
-        vol.Required("relative"): bool,
     }, extra=vol.PREVENT_EXTRA)(data)
     try:
         data["percent"] = validate_volume_value(data["percent"])
     except ValueError as exc:
         raise vol.Invalid("Invalid TV volume percentage") from exc
-    if not data["relative"] and data["percent"] < 0:
-        raise vol.Invalid("Absolute volume cannot be negative")
     return data
 
 
@@ -60,17 +57,25 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     remove_state = hass.bus.async_listen(STATE_EVENT, on_native_state)
     remove_result = hass.bus.async_listen(RESULT_EVENT, on_native_result)
 
-    async def set_tv_volume(call: ServiceCall):
-        await execute_native(native, "volume-percent", **call.data)
+    volume_services = ("set_tv_volume", "adjust_tv_volume")
 
-    hass.services.async_register(DOMAIN, "set_tv_volume", set_tv_volume, schema=_volume_schema)
+    async def tv_volume(call: ServiceCall):
+        relative = call.service == "adjust_tv_volume"
+        percent = call.data["percent"]
+        if not relative and percent < 0:
+            raise HomeAssistantError("Абсолютная громкость не может быть отрицательной.")
+        await execute_native(native, "volume-percent", percent=percent, relative=relative)
+
+    for service in volume_services:
+        hass.services.async_register(DOMAIN, service, tv_volume, schema=_volume_schema)
 
     @callback
     def stop_native(_):
         remove_state()
         remove_result()
         native.close()
-        hass.services.async_remove(DOMAIN, "set_tv_volume")
+        for service in volume_services:
+            hass.services.async_remove(DOMAIN, service)
         hass.data.pop(DOMAIN, None)
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_native)

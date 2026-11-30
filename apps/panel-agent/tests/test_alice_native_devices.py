@@ -216,8 +216,12 @@ def test_export_is_only_tv_and_launch_buttons_and_uses_signed_native_volume():
     television = entities["media_player.artem_native_tv"]
     assert television["type"] == "devices.types.media_device.tv"
     volume = television["custom_ranges"]["volume"]
-    assert {mode: volume[mode]["data"]["relative"] for mode in ("set_value", "increase_value", "decrease_value")} == {
-        "set_value": False, "increase_value": True, "decrease_value": True,
+    assert {mode: volume[mode]["action"] for mode in ("set_value", "increase_value", "decrease_value")} == {
+        "set_value": "artem_native_devices.set_tv_volume",
+        "increase_value": "artem_native_devices.adjust_tv_volume",
+        "decrease_value": "artem_native_devices.adjust_tv_volume",
     }
+    assert all(volume[mode]["data"] == {"percent": "{{ value }}"}
+               for mode in ("set_value", "increase_value", "decrease_value"))
     assert all(not entry.get("slow") for entry in entities.values())
     assert all(entry.get("turn_off") is False for key, entry in entities.items() if key.startswith("button."))

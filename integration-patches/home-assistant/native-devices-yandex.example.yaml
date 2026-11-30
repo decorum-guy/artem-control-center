@@ -19,17 +19,14 @@ yandex_smart_home:
             action: artem_native_devices.set_tv_volume
             data:
               percent: "{{ value }}"
-              relative: false
           increase_value:
-            action: artem_native_devices.set_tv_volume
+            action: artem_native_devices.adjust_tv_volume
             data:
               percent: "{{ value }}"
-              relative: true
           decrease_value:
-            action: artem_native_devices.set_tv_volume
+            action: artem_native_devices.adjust_tv_volume
             data:
               percent: "{{ value }}"
-              relative: true
           range:
             min: 0
             max: 100
