@@ -226,7 +226,7 @@ test("day grid keeps all-day events visible and opens a timed block in both orie
 test("day arrows stay above full-width dates and portrait uses the entire schedule viewport", async ({ page }, testInfo) => {
   await fixture(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  for (const [width, height] of [[1280, 720], [712, 1195]]) {
+  for (const [width, height] of [[1280, 720], [712, 1195], [688, 1195]]) {
     await page.setViewportSize({ width, height });
     await page.goto("/calendar?date=2026-08-31&theme=night");
     const navigation = page.getByRole("group", { name: "Навигация по дням" });
@@ -265,7 +265,7 @@ test("day arrows stay above full-width dates and portrait uses the entire schedu
       const create = (await page.getByRole("button", { name: "Создать событие" }).boundingBox())!;
       expect(Math.abs(create.y - monthControls.y)).toBeLessThanOrEqual(2);
       await expectPortraitHeight();
-      await capture(page, testInfo, "portrait-calendar-controls.png");
+      if (width === 712) await capture(page, testInfo, "portrait-calendar-controls.png");
     }
 
     await next.tap();
@@ -280,7 +280,7 @@ test("day arrows stay above full-width dates and portrait uses the entire schedu
     if (height > width) {
       await expectPortraitHeight();
       await pane.scrollIntoViewIfNeeded();
-      await capture(page, testInfo, "portrait-calendar-full-day.png");
+      if (width === 712) await capture(page, testInfo, "portrait-calendar-full-day.png");
     }
     await next.tap();
     await expect(heading).toContainText("1 сентября");

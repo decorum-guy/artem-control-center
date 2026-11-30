@@ -41,7 +41,6 @@
   min-width: 0;
 }
 .calendar-day-controls { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
-.calendar-day-controls > button { flex: 0 0 48px; }
 .planning-calendar-month-controls {
   display: flex;
   align-items: center;
@@ -137,9 +136,10 @@
 .planning-primary-button:disabled,
 .planning-secondary-button:disabled { cursor: not-allowed; opacity: .52; }
 .planning-secondary-button { max-width: 260px; overflow-wrap: anywhere; }
-.planning-calendar-nav-button {
+.planning-secondary-button.planning-calendar-nav-button {
   display: grid;
   place-items: center;
+  flex: 0 0 48px;
   width: 48px;
   min-width: 48px;
   height: 48px;
