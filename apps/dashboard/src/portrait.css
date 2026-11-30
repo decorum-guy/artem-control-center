@@ -121,6 +121,7 @@
   .home-v2-asus-zone__grid { grid-template-columns: minmax(0, 1fr); }
   .home-authority-line { grid-template-columns: 24px minmax(0, 1fr); }
   .home-authority-line__freshness { grid-column: 2; text-align: left; }
+  .v2-shell .v2-route-content:has([data-planning-domain="calendar"]) { container-type: size; }
   .v2-shell .planning-route-page[data-planning-domain="calendar"] > .v2-route-header[data-route-header-variant] {
     min-height: 0;
     margin-bottom: 4px;
@@ -133,13 +134,17 @@
     justify-content: space-between;
     gap: 4px 12px;
   }
+  .planning-calendar-pagers { flex: 1 1 auto; }
   .planning-calendar-today-control { align-items: center; align-self: center; margin-inline-start: auto; }
   .planning-calendar-today-control > .planning-secondary-button { flex: 0 0 auto; min-width: 76px; }
   .planning-calendar-create { min-height: 48px; }
   .calendar-month-layout, .calendar-month-layout--expanded { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .calendar-month-layout, .calendar-month-layout[data-rows] { height: auto; }
-  .calendar-selected-day { height: clamp(360px, 56dvh, 820px); }
-  .calendar-month-layout--expanded .calendar-selected-day { height: clamp(360px, 72dvh, 1080px); }
+  .v2-shell .calendar-selected-day,
+  .v2-shell .calendar-month-layout--expanded .calendar-selected-day {
+    /* The route viewport excludes the product header and the floating menu clearance. */
+    height: max(360px, 100cqh);
+  }
   .calendar-month-cell { min-height: 48px; padding-block: 3px; }
   .v2-shell .v2-header-access .v2-status-text > span:last-child { white-space: normal; }
   .overview-v2-toolbar--edit { flex-wrap: wrap; }
