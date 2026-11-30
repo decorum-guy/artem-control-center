@@ -170,7 +170,8 @@ html[data-skin="v3"] .kettle-control:is(.kettle-control--home, .kettle-control--
   align-content: center;
   gap: 4px 12px;
 }
-.skin-v3 .home-v2-primary-grid > .kettle-control--home {
+.skin-v3 .home-v2-primary-grid > .kettle-control.kettle-control--home {
+  grid-row: auto;
   align-self: start;
   min-height: 0;
   height: auto;
