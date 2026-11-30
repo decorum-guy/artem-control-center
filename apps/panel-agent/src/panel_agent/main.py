@@ -108,6 +108,7 @@ from .access_policy import AccessPolicyStore
 from .tv_api import TVExecutorClient, build_tv_router
 from .tv_voice import TVVoiceBridge
 from .music_save import MusicSave, build_music_save_router, dispatch_scenario
+from .music_likes import CurrentTrackLikes
 from .music_library import MusicLibrary, build_music_library_router, build_station_playlist_router
 from .station_credentials import StationCredentialFile
 from .yandex_library import YandexLibrary
@@ -315,13 +316,17 @@ if (MODE == "production" and SETTINGS.tv_voice_enabled and tv_executor_token
         feedback=voice_feedback,
     )
 music_save = None
-music_target = os.getenv("PANEL_YOUTUBE_MUSIC_STATION_ENTITY", "").strip()
+music_target = (os.getenv("PANEL_YOUTUBE_MUSIC_STATION_ENTITY", "").strip()
+                or os.getenv("PANEL_STATION_PLAYBACK_VOICE_ENTITY", "").strip())
 music_credentials = os.getenv("PANEL_YOUTUBE_MUSIC_CREDENTIAL_FILE", "").strip()
-if (MODE in {"production", "read_only"} and os.getenv("PANEL_YOUTUBE_MUSIC_ENABLED", "").strip().lower() == "true"
+youtube_save_enabled = os.getenv("PANEL_YOUTUBE_MUSIC_ENABLED", "").strip().lower() == "true"
+if (MODE in {"production", "read_only"}
+        and (youtube_save_enabled or os.getenv("PANEL_MUSIC_LIBRARY_ENABLED", "").lower() == "true")
         and re.fullmatch(r"media_player\.[a-z0-9_]+", music_target)):
     music_save = MusicSave(
         station_playback,
-        YouTubeMusic(Path(music_credentials), os.getenv("PANEL_YOUTUBE_MUSIC_HTTP_PROXY", "")) if music_credentials else None,
+        YouTubeMusic(Path(music_credentials), os.getenv("PANEL_YOUTUBE_MUSIC_HTTP_PROXY", ""))
+        if music_credentials and youtube_save_enabled else None,
         target=music_target, access=lambda: access_policy,
         writes=lambda: MODE == "production" and startup_lifecycle.phase == "ready" and _write_allowed(True),
         feedback=voice_feedback,
@@ -355,6 +360,10 @@ if MODE in {"production", "read_only"} and os.getenv("PANEL_MUSIC_LIBRARY_ENABLE
     )
     if music_save is not None:
         music_save.on_new_like = music_library.invalidate_youtube_likes
+        music_save.yandex_like = music_library.like_captured
+        music_save.yandex_version = music_library.yandex_like_version
+        music_save.yandex_allowed = music_library.can_like_yandex
+    music_library.current_likes = CurrentTrackLikes(station_playback, yandex_library, music_save)
 
 system_controls = WindowsSystemControls()
 panel_brightness = None

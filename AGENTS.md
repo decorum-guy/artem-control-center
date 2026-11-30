@@ -376,6 +376,7 @@ Mac success не является Windows hardware acceptance. Hardware-dependen
 - [docs/PROJECT_MAP.md](docs/PROJECT_MAP.md) — где лежат frontend, Panel Agent, provider adapters, contracts, Windows runtime и приватные tunnels.
 - [docs/AUTOMATIC_DEPLOYMENT.md](docs/AUTOMATIC_DEPLOYMENT.md) — автоматическая установка после `main` и успешного CI; первичное подключение хостов и границы автоматического разрешения.
 - [docs/ALICE_PANEL_BRIGHTNESS.md](docs/ALICE_PANEL_BRIGHTNESS.md) — голосовая яркость экрана Samsung, типизированный маршрут и отдельная физическая приёмка.
+- [docs/plans/MUSIC_DUAL_LIKES_2026_11_30.md](docs/plans/MUSIC_DUAL_LIKES_2026_11_30.md) — лайк текущей записи в Яндексе/YouTube/обоих сервисах, независимые подтверждённые состояния и различие голосовой и экранной обратной связи; перед новой приёмкой читать [задание локальному агенту](docs/prompts/LOCAL_MUSIC_LIKES_AND_MINI2_2026_11_30.md).
 - [docs/AGENT_PLAYBOOK.md](docs/AGENT_PLAYBOOK.md) — onboarding sequence, Git preflight, тестирование, PR и отчёт.
 - [docs/TV_ACCESS.md](docs/TV_ACCESS.md) — доступ к телевизору с Mac через SSH Samsung и ADB, снимки `screencap`, живой `tv-mirror`/`scrcpy` и границы подтверждения экрана; прочитать перед диагностикой или приёмкой ТВ.
 - [docs/PRODUCTION_DIAGNOSTICS.md](docs/PRODUCTION_DIAGNOSTICS.md) — read-only Samsung/VPS diagnostics, Calendar/Planning freshness, refresh UI semantics и portrait widget fallback.

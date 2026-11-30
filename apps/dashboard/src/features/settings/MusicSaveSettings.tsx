@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useInteractionLock } from "../../InteractionLock";
 import { YouTubeConnectionSettings } from "./YouTubeConnectionSettings";
 
-import { musicSaveEndpoint as endpoint, resultLabels, type MusicProjection } from "../music/musicSaveApi";
+import { musicSaveEndpoint as endpoint, musicSaveResultText, type MusicProjection } from "../music/musicSaveApi";
 
 const connectionLabels: Record<string, string> = {
   not_configured: "Подключение не настроено",
@@ -83,7 +83,7 @@ export function MusicSaveSettings() {
         Проверить подключение
       </button>}
     {result && <>
-      <p role="status">{result.title && `${result.title} · `}{resultLabels[result.status]}</p>
+      <p role="status">{result.title && `${result.title} · `}{musicSaveResultText(result)}</p>
       {result.options.length > 0 && <ul className="music-save-options">
         {result.options.map((option) => <li key={option.id}>
           <button className="planning-secondary-button" type="button" disabled={pending || !state.canChoose}

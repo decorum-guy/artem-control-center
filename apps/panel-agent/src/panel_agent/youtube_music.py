@@ -109,6 +109,13 @@ class YouTubeMusic:
         except MusicAuthRequired:
             return False
 
+    def version(self) -> bytes | None:
+        """Private credential generation for in-process read/write fencing."""
+        try:
+            return hashlib.sha256(self._encrypted()).digest()
+        except MusicAuthRequired:
+            return None
+
     def require_current(self, session: MusicSession) -> None:
         if not self.is_current(session):
             raise MusicAuthRequired

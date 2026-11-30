@@ -13,14 +13,23 @@ export interface MusicProjection {
   canChoose: boolean;
   canStart?: boolean;
   busyEvents: number;
-  operation: { id: string; status: string; title: string | null; options: MusicOption[] } | null;
+  operation: {
+    id: string;
+    status: string;
+    title: string | null;
+    trackId?: string | null;
+    origin?: "voice" | "manual";
+    destinations?: Array<"yandex" | "youtube">;
+    providerResults?: Partial<Record<"yandex" | "youtube", string>>;
+    options: MusicOption[];
+  } | null;
 }
 
 export const resultLabels: Record<string, string> = {
   working: "Проверяем песню…",
   choose_source: "Какая песня играла, когда ты произнёс команду?",
   choose_version: "Какую запись сохранить?",
-  no_match: "Подходящая запись не найдена.",
+  no_match: "В YouTube не найдена подходящая запись.",
   no_track: "На Мини 2 нет подтверждённого играющего трека.",
   already_in_music: "Уже есть в понравившейся музыке.",
   in_music: "Песня появилась в понравившейся музыке.",
@@ -28,8 +37,36 @@ export const resultLabels: Record<string, string> = {
   unconfirmed: "Результат записи не подтверждён.",
   auth_required: "Подключи нужный канал Google.",
   unavailable: "Не удалось связаться с Music.",
-  blocked: "Сохранение недоступно в текущем профиле."
+  blocked: "Сохранение недоступно в текущем профиле.",
+  liked_all: "Лайк подтверждён в Яндексе и YouTube.",
+  partial: "Лайк подтверждён не во всех сервисах.",
+  liked_yandex: "В Яндексе лайк подтверждён.",
+  already_liked_yandex: "В Яндексе лайк уже был поставлен.",
+  failed: "Результат лайка не подтверждён."
 };
+
+export function providerLikeResult(provider: "yandex" | "youtube", status: string): string {
+  const place = provider === "yandex" ? "В Яндексе" : "В YouTube";
+  if (["liked", "in_music", "youtube_like"].includes(status)) return `${place} лайк подтверждён.`;
+  if (["already_liked", "already_in_music"].includes(status)) return `${place} лайк уже был поставлен.`;
+  if (status === "no_match") return `${place} не найдена подходящая запись.`;
+  if (status === "auth_required" || status === "not_configured") return `${place} нужно подключить аккаунт.`;
+  if (status === "unavailable") return `${place} сейчас не удалось связаться с сервисом.`;
+  if (status === "blocked") return `${place} лайк недоступен в этом профиле.`;
+  if (status === "choose_version") return `${place} нужно выбрать запись.`;
+  return `${place} результат лайка не подтверждён.`;
+}
+
+export function musicSaveResultText(operation: NonNullable<MusicProjection["operation"]>): string {
+  if (operation.status === "working" || operation.status.startsWith("choose_")) {
+    return resultLabels[operation.status] ?? "Проверяем песню…";
+  }
+  const outcomes = (["yandex", "youtube"] as const).flatMap(provider => {
+    const status = operation.providerResults?.[provider];
+    return status ? [providerLikeResult(provider, status)] : [];
+  });
+  return outcomes.join(" ") || resultLabels[operation.status] || "Результат лайка не подтверждён.";
+}
 
 export const musicSaveEndpoint = "/api/v1/station/music-save";
 
