@@ -4,7 +4,7 @@ import type { PlanningCalendarEvent } from "@artem/contracts";
 import { addCalendarDays, DEFAULT_PLANNING_TIME_ZONE } from "./calendarRange";
 import {
   calendarDurationPresets, calendarEditorFromParsedBody, calendarEditorWithDuration,
-  calendarEditorWithStart, calendarEventBodyFromEditor, initialCalendarEventEditorState,
+  calendarEditorWithStart, calendarEventBodyFromEditor, calendarEventPatchFromEditor, initialCalendarEventEditorState,
   type CalendarEditorDestination
 } from "./calendarEventEditor";
 import { CalendarTimePicker } from "./CalendarTimePicker";
@@ -40,7 +40,8 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   conflict: boolean;
   onReload: () => Promise<void>;
 }) {
-  const [form, setForm] = useState(() => initialCalendarEventEditorState(selectedDate, destinations.find((destination) => destination.writable)?.id ?? destinations[0]?.id ?? "", event));
+  const [initialForm] = useState(() => initialCalendarEventEditorState(selectedDate, destinations.find((destination) => destination.writable)?.id ?? destinations[0]?.id ?? "", event));
+  const [form, setForm] = useState(initialForm);
   const [activeTime, setActiveTime] = useState<"start" | "end">("start");
   const [saving, setSaving] = useState(false);
   const [phraseOpen, setPhraseOpen] = useState(false);
@@ -51,7 +52,9 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   const titleRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const destination = destinations.find((item) => item.id === form.destinationId) ?? destinations[0];
-  const validation = calendarEventBodyFromEditor(form);
+  const validation = mode === "edit" && destination?.providerKind === "icloud"
+    ? calendarEventPatchFromEditor(initialForm, form)
+    : calendarEventBodyFromEditor(form);
   const previewSaveState = calendarEventPreviewSaveState(preview, proposalAccepted);
   const fields = preview?.candidate?.fields ?? {};
 

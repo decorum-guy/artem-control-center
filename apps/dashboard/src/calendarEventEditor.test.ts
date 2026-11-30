@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PlanningCalendarEvent } from "@artem/contracts";
 import {
   calendarEditorFromParsedBody, calendarEditorWithDuration, calendarEditorWithStart,
-  calendarEventBodyFromEditor, initialCalendarEventEditorState
+  calendarEventBodyFromEditor, calendarEventPatchFromEditor, initialCalendarEventEditorState
 } from "./calendarEventEditor";
 
 const event: PlanningCalendarEvent = {
@@ -29,6 +29,18 @@ describe("Calendar structured editor body", () => {
       title: "Обновлено", notes: "Сохранить текст", location: "Зал",
       start_at_utc: event.startAtUtc, end_at_utc: event.endAtUtc
     });
+  });
+
+  it("sends only the title for a provider edit despite displayed minute precision and bounded notes", () => {
+    const state = initialCalendarEventEditorState("2026-08-12", "icloud", {
+      ...event, startAtUtc: "2026-08-12T15:30:43Z", endAtUtc: "2026-08-12T16:45:53Z",
+      notes: "  Original description  "
+    });
+    expect(calendarEventPatchFromEditor(state, state).body).toBeNull();
+    expect(calendarEventPatchFromEditor(state, { ...state, title: "Новое название" }).body)
+      .toEqual({ title: "Новое название" });
+    expect(calendarEventPatchFromEditor(state, { ...state, endTime: "20:00", location: "" }).body)
+      .toEqual({ end_at_utc: "2026-08-12T17:00:00Z", location: null });
   });
 
   it("uses inclusive dates in the form and exclusive dates in the all-day mutation", () => {

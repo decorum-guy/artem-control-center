@@ -123,3 +123,41 @@ export function calendarEventBodyFromEditor(state: CalendarEventEditorState): { 
     error: null
   };
 }
+
+/** Compare editor controls before conversion so untouched times retain seconds and DST identity. */
+export function calendarEventPatchFromEditor(
+  initial: CalendarEventEditorState, state: CalendarEventEditorState
+): ReturnType<typeof calendarEventBodyFromEditor> {
+  const body: EventMutationBody = {};
+  if (state.title !== initial.title) {
+    const title = state.title.trim();
+    if (!title || title.length > 500) return { body: null, error: "Укажите название до 500 символов." };
+    body.title = title;
+  }
+  for (const field of ["notes", "location"] as const) {
+    if (state[field] === initial[field]) continue;
+    if (state[field].length > (field === "notes" ? 4000 : 1000)) {
+      return { body: null, error: "Сократите заметки или место." };
+    }
+    body[field] = state[field].trim() || null;
+  }
+  const shapeChanged = state.allDay !== initial.allDay;
+  const zoneChanged = state.timezone !== initial.timezone;
+  const startChanged = state.startDate !== initial.startDate || (!state.allDay && state.startTime !== initial.startTime);
+  const endChanged = state.endDate !== initial.endDate || (!state.allDay && state.endTime !== initial.endTime);
+  if (shapeChanged || zoneChanged || startChanged || endChanged) {
+    const timing = calendarEventBodyFromEditor(state);
+    if (!timing.body) return timing;
+    if (shapeChanged) body.all_day = state.allDay;
+    if (zoneChanged) body.timezone = state.timezone;
+    if (startChanged || shapeChanged || zoneChanged) {
+      if (state.allDay) body.start_date = timing.body.start_date;
+      else body.start_at_utc = timing.body.start_at_utc;
+    }
+    if (endChanged || shapeChanged || zoneChanged) {
+      if (state.allDay) body.end_date_exclusive = timing.body.end_date_exclusive;
+      else body.end_at_utc = timing.body.end_at_utc;
+    }
+  }
+  return { body: Object.keys(body).length ? body : null, error: null };
+}
