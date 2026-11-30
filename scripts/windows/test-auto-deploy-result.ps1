@@ -42,6 +42,21 @@ foreach ($possible in @($false, $true)) {
 $unknownPayload = New-ArtemAutomaticResultPayload -Status "deferred" -Revision $null | ConvertTo-Json -Compress | ConvertFrom-Json
 Assert-True ($null -eq $unknownPayload.revision -and $unknownPayload.status -eq "deferred") "Deferred unknown revision must be JSON null, never empty string"
 
+$leaseRoot = Join-Path ([IO.Path]::GetTempPath()) ("artem-auto-handoff-" + [guid]::NewGuid().ToString("N"))
+try {
+    New-Item -ItemType Directory -Path $leaseRoot | Out-Null
+    $leasePath = Join-Path $leaseRoot "update-lock.json"
+    Assert-True (New-ArtemAutomaticHandoffLease -Path $leasePath -CurrentHead $previous -TargetHead $target -UpdateRequestId $request) "First adapter must reserve the canonical lease"
+    $raw = Get-Content -LiteralPath $leasePath -Raw
+    $lease = $raw | ConvertFrom-Json
+    Assert-True ($lease.schemaVersion -eq 1 -and $lease.status -eq "updating" -and $lease.requestId -eq $request -and $lease.expectedCurrentHead -eq $previous -and $lease.expectedTargetHead -eq $target) "Canonical pinned updater must receive both revisions and the same request"
+    $competing = New-ArtemAutomaticHandoffLease -Path $leasePath -CurrentHead $previous -TargetHead $target -UpdateRequestId ("d" * 24)
+    Assert-True (-not $competing -and (Get-Content -LiteralPath $leasePath -Raw) -ceq $raw -and @(Get-ChildItem $leaseRoot).Count -eq 1) "A competing adapter must not replace a live lease or leave temporary files"
+}
+finally {
+    if (Test-Path -LiteralPath $leaseRoot) { Remove-Item -LiteralPath $leaseRoot -Recurse -Force }
+}
+
 # Execute the actual spawn function against a deliberately failing cmdlet stub.
 # No powershell updater/device process is created by this test.
 $oldStartProcessFunction = Get-Item Function:Start-Process -ErrorAction SilentlyContinue
@@ -91,4 +106,4 @@ try {
 finally {
     if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force }
 }
-Write-Output "Automatic deployment: 10 state, 4 preflight, 1 JSON-null, 2 spawn-boundary, 1 native Python and 2 relocated-path checks passed (20 total; no device IO)."
+Write-Output "Automatic deployment: state, preflight, atomic lease, spawn boundary, native Python and relocated adapter checks passed (no device IO)."

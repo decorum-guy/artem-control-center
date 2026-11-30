@@ -49,6 +49,35 @@ function New-ArtemAutomaticResultPayload {
     return [ordered]@{ status = $Status; revision = $safeRevision; target = "panel" }
 }
 
+function New-ArtemAutomaticHandoffLease {
+    param([string]$Path, [string]$CurrentHead, [string]$TargetHead, [string]$UpdateRequestId)
+    # The canonical updater accepts pinned revisions only through an existing
+    # request-bound lease. Publish the complete file without replacing any owner.
+    $payload = [ordered]@{
+        schemaVersion = 1
+        status = "updating"
+        requestId = $UpdateRequestId
+        expectedCurrentHead = $CurrentHead
+        expectedTargetHead = $TargetHead
+        updatedAt = [DateTime]::UtcNow.ToString("o")
+    }
+    $temporary = "$Path.$UpdateRequestId.tmp"
+    try {
+        [IO.File]::WriteAllText($temporary, ($payload | ConvertTo-Json -Compress), [Text.Encoding]::ASCII)
+        try {
+            [IO.File]::Move($temporary, $Path)
+        }
+        catch [IO.IOException] {
+            if ([IO.File]::Exists($Path)) { return $false }
+            throw
+        }
+        return $true
+    }
+    finally {
+        Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue
+    }
+}
+
 function Start-ArtemAutomaticUpdater {
     param($Paths, [string]$CurrentHead, [string]$TargetHead, [string]$UpdateRequestId,
         [Parameter(Mandatory)][ref]$PossibleDispatch)
@@ -130,6 +159,10 @@ try {
     if (-not (Test-ExactReady -Revision $current)) { throw "current_runtime_not_healthy" }
     if ($current -eq $ExpectedTargetHead) { Write-Result -Status "up_to_date" -Revision $current -Code 0 }
 
+    if (-not (New-ArtemAutomaticHandoffLease -Path $paths.UpdateLock -CurrentHead $current `
+        -TargetHead $ExpectedTargetHead -UpdateRequestId $requestId)) {
+        Write-Result -Status "deferred" -Revision $null -Code 1
+    }
     # The updater re-fetches origin/main and CAS-checks both revisions before
     # staging. A new push after CI verification cannot silently change target.
     $null = Start-ArtemAutomaticUpdater -Paths $paths -CurrentHead $current `
