@@ -149,13 +149,13 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   await expect(overlapRow).toHaveAttribute("data-overlap", "true");
   const overlapGeometry = await overlapRow.boundingBox();
   const ordinaryGeometry = await ordinaryRow.boundingBox();
-  const overlapMainGeometry = await overlapRow.locator(".planning-route-row__main").boundingBox();
-  const overlapStatusGeometry = await overlapRow.locator(".calendar-event-row__badges").boundingBox();
+  const simultaneous = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Рабочая встреча" });
+  const simultaneousGeometry = (await simultaneous.boundingBox())!;
   expect(overlapGeometry?.height).toBeGreaterThanOrEqual(48);
   expect(ordinaryGeometry?.height).toBeGreaterThanOrEqual(48);
-  expect(overlapStatusGeometry?.x).toBeGreaterThanOrEqual((overlapMainGeometry?.x ?? 0) + (overlapMainGeometry?.width ?? 0) - 1);
-  expect(overlapStatusGeometry?.y).toBeLessThan((overlapMainGeometry?.y ?? 0) + (overlapMainGeometry?.height ?? 0));
-  expect((overlapStatusGeometry?.y ?? 0) + (overlapStatusGeometry?.height ?? 0)).toBeLessThanOrEqual((overlapGeometry?.y ?? 0) + (overlapGeometry?.height ?? 0));
+  expect(simultaneousGeometry.x).toBeGreaterThanOrEqual(overlapGeometry!.x + overlapGeometry!.width);
+  expect(simultaneousGeometry.y - overlapGeometry!.y).toBeCloseTo(overlapGeometry!.height / 2, 0);
+  expect(ordinaryGeometry!.width).toBeGreaterThan(overlapGeometry!.width);
   await capture(page, testInfo, "day-compact-overlap.png");
   await capture(page, testInfo, "day-normal.png");
 
@@ -197,6 +197,32 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   await capture(page, testInfo, "night-external-read-only.png");
 });
 
+test("day grid keeps all-day events visible and opens a timed block in both orientations", async ({ page }, testInfo) => {
+  await fixture(page);
+  for (const [width, height] of [[1280, 720], [720, 1280]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/calendar?date=2026-08-14&theme=night");
+
+    const pane = page.getByTestId("planning-calendar-selected-day");
+    const scrollport = pane.getByRole("region", { name: /Расписание на сутки/ });
+    const allDay = pane.getByTestId("planning-calendar-all-day-band");
+    await scrollport.scrollIntoViewIfNeeded();
+    const band = (await allDay.boundingBox())!;
+    expect(band.height).toBeGreaterThanOrEqual(70);
+    await scrollport.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    expect((await allDay.boundingBox())!.y).toBe(band.y);
+    await expect(scrollport.getByText("24:00", { exact: true })).toBeInViewport();
+
+    await scrollport.evaluate((element) => { element.scrollTop = 940; });
+    await noHorizontalOverflow(page);
+    const block = scrollport.getByRole("button", { name: /Домашние дела/ });
+    await expect(block).toBeInViewport();
+    await capture(page, testInfo, `day-grid-${width}.png`);
+    await block.tap();
+    await expect(page.getByTestId("planning-calendar-detail")).toContainText("Домашние дела");
+  }
+});
+
 test("Calendar bars mode keeps the selected-day agenda compact and removes dots", async ({ page }, testInfo) => {
   await fixture(page, "bars");
   await page.goto("/calendar?date=2026-08-12&theme=day");
@@ -204,7 +230,7 @@ test("Calendar bars mode keeps the selected-day agenda compact and removes dots"
   await expect(rows).toHaveCount(3);
   await expect(page.getByTestId("planning-calendar-event-color-dot")).toHaveCount(0);
   await expect(rows.first()).toHaveAttribute("data-marker-style", "bars");
-  await expect(rows.first()).toHaveCSS("border-left-width", "3px");
+  expect(await rows.first().evaluate((element) => getComputedStyle(element, "::before").width)).toBe("3px");
   await noHorizontalOverflow(page);
   await capture(page, testInfo, "day-bars-mode.png");
 });

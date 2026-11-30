@@ -123,7 +123,7 @@
   .home-authority-line__freshness { grid-column: 2; text-align: left; }
   .planning-calendar-header-controls, .calendar-month-layout, .calendar-month-layout--expanded { grid-template-columns: minmax(0, 1fr); }
   .calendar-month-layout, .calendar-month-layout[data-rows] { height: auto; }
-  .calendar-selected-day { min-height: 280px; max-height: 430px; }
+  .calendar-selected-day { height: clamp(350px, 44dvh, 580px); }
   .calendar-month-cell { min-height: 68px; }
   .v2-shell .v2-header-access .v2-status-text > span:last-child { white-space: normal; }
   .overview-v2-toolbar--edit { flex-wrap: wrap; }
