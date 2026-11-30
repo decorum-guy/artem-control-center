@@ -1,5 +1,10 @@
 # Мини 2: второй раунд — получить доступ, затем проверить живой текст речи
 
+**Текущее ограничение владельца:** следующий запуск выполняется по
+[автономному исследованию без сброса и с разбором OTA](LOCAL_MINI2_REVERSIBLE_ACCESS_AND_OTA_2026_11_30.md).
+В нём reset/downgrade/OTA и постоянное отключение обновлений не выполняются.
+Нижний §4 сохранён как справка о возможном отдельном пути, не текущая команда на сброс.
+
 Поручение от **30 ноября 2026**, продолжение [#384](https://github.com/decorum-guy/artem-control-center/issues/384) и [PR #385](https://github.com/decorum-guy/artem-control-center/pull/385).
 Полный продуктовый контракт и ранее разрешённые эксперименты — в
 [LOCAL_ALICE_TRANSCRIPT_RESEARCH.md](LOCAL_ALICE_TRANSCRIPT_RESEARCH.md).
