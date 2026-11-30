@@ -151,6 +151,12 @@ html[data-skin="v3"] .station-presets__secondary { display: inline-flex; align-i
     grid-area: auto; width: 100%; max-width: none; height: auto; justify-self: stretch;
   }
   .skin-v3 .home-v2-primary-grid > .coffee-panel--home-v2 { min-height: 256px; }
+  /* With coffee and climate in the first row, let the first strip share
+     both remaining rows so the second strip can sit just below the kettle. */
+  .skin-v3 .home-v2-primary-grid > .kettle-control + .light-strip--home:nth-child(4):has(+ .light-strip--home) {
+    grid-row: span 2;
+    align-self: start;
+  }
 }
 
 html[data-skin="v3"] .kettle-control:is(.kettle-control--home, .kettle-control--overview) {
@@ -164,7 +170,8 @@ html[data-skin="v3"] .kettle-control:is(.kettle-control--home, .kettle-control--
   align-content: center;
   gap: 4px 12px;
 }
-.skin-v3 .home-v2-primary-grid > .kettle-control--home {
+.skin-v3 .home-v2-primary-grid > .kettle-control.kettle-control--home {
+  grid-row: auto;
   align-self: start;
   min-height: 0;
   height: auto;
