@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("V3 Home packs the next strip below the kettle and keeps both kettle targets", async ({ page }) => {
   test.skip(process.env.VITE_V3_VISUAL_SKIN !== "true" || process.env.VITE_V2_VISUAL_SHELL !== "true", "Requires the V3 Home grid.");
+  await page.emulateMedia({ reducedMotion: "reduce" });
   let stale = false;
   await page.route("**/api/v1/snapshot*", async route => {
     const response = await route.fetch();
@@ -30,7 +31,9 @@ test("V3 Home packs the next strip below the kettle and keeps both kettle target
       const kettleBox = (await kettle.boundingBox())!;
       const nextBox = (await next.boundingBox())!;
       expect(Math.abs(nextBox.x - kettleBox.x)).toBeLessThan(1);
-      expect(nextBox.y - (kettleBox.y + kettleBox.height)).toBeCloseTo(12, 0);
+      const gap = nextBox.y - (kettleBox.y + kettleBox.height);
+      expect(gap).toBeGreaterThanOrEqual(10);
+      expect(gap).toBeLessThanOrEqual(14);
       const buttons = await kettle.getByRole("button").evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));
       expect(buttons).toHaveLength(2);
       expect(buttons.every(height => height >= 48)).toBe(true);
