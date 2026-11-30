@@ -197,6 +197,32 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   await capture(page, testInfo, "night-external-read-only.png");
 });
 
+test("day grid keeps all-day events visible and opens a timed block in both orientations", async ({ page }, testInfo) => {
+  await fixture(page);
+  for (const [width, height] of [[1280, 720], [720, 1280]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/calendar?date=2026-08-14&theme=night");
+
+    const pane = page.getByTestId("planning-calendar-selected-day");
+    const scrollport = pane.getByRole("region", { name: /Расписание на сутки/ });
+    const allDay = pane.getByTestId("planning-calendar-all-day-band");
+    await scrollport.scrollIntoViewIfNeeded();
+    const band = (await allDay.boundingBox())!;
+    expect(band.height).toBeGreaterThanOrEqual(70);
+    await scrollport.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    expect((await allDay.boundingBox())!.y).toBe(band.y);
+    await expect(scrollport.getByText("24:00", { exact: true })).toBeInViewport();
+
+    await scrollport.evaluate((element) => { element.scrollTop = 940; });
+    await noHorizontalOverflow(page);
+    const block = scrollport.getByRole("button", { name: /Домашние дела/ });
+    await expect(block).toBeInViewport();
+    await capture(page, testInfo, `day-grid-${width}.png`);
+    await block.tap();
+    await expect(page.getByTestId("planning-calendar-detail")).toContainText("Домашние дела");
+  }
+});
+
 test("Calendar bars mode keeps the selected-day agenda compact and removes dots", async ({ page }, testInfo) => {
   await fixture(page, "bars");
   await page.goto("/calendar?date=2026-08-12&theme=day");
@@ -341,30 +367,4 @@ test("HSE subscription and HSE Custom render separately and subscribed lessons s
   const detail = page.getByTestId("planning-calendar-detail");
   await expect(detail).toContainText("Только просмотр");
   await expect(detail.getByRole("button", { name: "Изменить" })).toHaveCount(0);
-});
-
-test("day grid keeps all-day events visible and opens a timed block in both orientations", async ({ page }, testInfo) => {
-  await fixture(page);
-  for (const [width, height] of [[1280, 720], [720, 1280]]) {
-    await page.setViewportSize({ width, height });
-    await page.goto("/calendar?date=2026-08-14&theme=night");
-
-    const pane = page.getByTestId("planning-calendar-selected-day");
-    const scrollport = pane.getByRole("region", { name: /Расписание на сутки/ });
-    const allDay = pane.getByTestId("planning-calendar-all-day-band");
-    await scrollport.scrollIntoViewIfNeeded();
-    const band = (await allDay.boundingBox())!;
-    expect(band.height).toBeGreaterThanOrEqual(70);
-    await scrollport.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-    expect((await allDay.boundingBox())!.y).toBe(band.y);
-    await expect(scrollport.getByText("24:00", { exact: true })).toBeInViewport();
-
-    await scrollport.evaluate((element) => { element.scrollTop = 940; });
-    await noHorizontalOverflow(page);
-    const block = scrollport.getByRole("button", { name: /Домашние дела/ });
-    await expect(block).toBeInViewport();
-    await capture(page, testInfo, `day-grid-${width}.png`);
-    await block.tap();
-    await expect(page.getByTestId("planning-calendar-detail")).toContainText("Домашние дела");
-  }
 });
