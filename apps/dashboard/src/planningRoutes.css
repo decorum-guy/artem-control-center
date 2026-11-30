@@ -127,7 +127,7 @@
 .planning-primary-button:disabled,
 .planning-secondary-button:disabled { cursor: not-allowed; opacity: .52; }
 .planning-secondary-button { max-width: 260px; overflow-wrap: anywhere; }
-.planning-calendar-month-nav-button {
+.planning-calendar-nav-button {
   display: grid;
   place-items: center;
   width: 48px;
@@ -135,6 +135,7 @@
   height: 48px;
   min-height: 48px;
   padding: 0;
+  font-size: 22px;
 }
 .planning-secondary-button:hover,
 .planning-segmented button:hover,
@@ -399,7 +400,19 @@
   border-radius: var(--radius-section);
   background: var(--surface-primary);
 }
-.calendar-month { overflow: hidden; }
+.calendar-month {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+.calendar-month__dates { min-width: 0; }
+.calendar-day-controls { display: flex; align-items: center; gap: 4px; }
+.calendar-day-controls > button { flex: 0 0 48px; }
+.calendar-month > .calendar-day-controls {
+  align-self: stretch;
+  padding-inline: 8px;
+  border-inline-start: 1px solid var(--border-soft);
+}
 .calendar-month__weekdays,
 .calendar-month__grid {
   display: grid;
@@ -463,10 +476,10 @@
 .calendar-month-cell__indicator { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent); }
 .calendar-month-cell__overflow { color: var(--text-muted); font-size: 11px; font-weight: 760; }
 .calendar-selected-day { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
-.calendar-selected-day__heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 8px 12px; border-bottom: 1px solid var(--border-soft); }
+.calendar-selected-day__heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 8px 12px; border-bottom: 1px solid var(--border-soft); }
 .calendar-selected-day__eyebrow { margin: 0 0 5px; color: var(--accent-strong); font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .calendar-selected-day__heading h2 { margin: 0; color: var(--text); font-size: 18px; line-height: 1.3; text-transform: capitalize; }
-.calendar-selected-day__expand { flex: 0 0 auto; max-width: none; padding-inline: 14px; }
+.planning-secondary-button.calendar-selected-day__expand { flex: 0 0 auto; max-width: none; padding-inline: 14px; }
 .calendar-selected-day__events { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .calendar-selected-day__events .calendar-band {
   flex: 0 0 auto;
@@ -658,9 +671,13 @@
   .calendar-event-row[data-marker-style="bars"] { grid-template-columns: 76px minmax(0, 1fr) minmax(max-content, auto); }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 900px) {
+  .calendar-month-layout, .calendar-month-layout--expanded { grid-template-columns: minmax(0, 1fr); }
   .calendar-month-layout, .calendar-month-layout[data-rows="5"], .calendar-month-layout[data-rows="4"] { height: auto; }
   .calendar-selected-day { height: 430px; }
+}
+
+@media (max-width: 760px) {
   .calendar-editor__dates { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -682,11 +699,17 @@
   .planning-source-strip { align-items: flex-start; flex-direction: column; }
   .planning-calendar-header-controls { grid-template-columns: minmax(0, 1fr); }
   .planning-calendar-today-control { align-items: stretch; flex-wrap: wrap; }
-  .calendar-month-layout, .calendar-month-layout--expanded { grid-template-columns: minmax(0, 1fr); }
   .calendar-month-cell { min-height: 68px; padding: 7px 5px; }
 }
 
 @media (max-width: 520px) {
+  .calendar-month { grid-template-columns: minmax(0, 1fr); }
+  .calendar-month > .calendar-day-controls {
+    justify-content: flex-end;
+    padding-block: 4px;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border-soft);
+  }
   .planning-route-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .calendar-event-row { grid-template-columns: 76px 10px minmax(0, 1fr) minmax(max-content, auto); gap: 5px; }
   .calendar-event-row[data-marker-style="bars"] { grid-template-columns: 76px minmax(0, 1fr) minmax(max-content, auto); }
