@@ -69,6 +69,7 @@ from .panel_brightness import PanelBrightnessBridge
 from .settings import IntegrationSettings
 from .ble_strip import ADDRESS as BLE_ADDRESS, BleStripManager, build_ble_strip_router
 from .station_playback import StationPlaybackCollector, StationPlaybackSettings, build_station_playback_router
+from .reminder_dictation import build_reminder_dictation_router
 from .station_reminders import StationRemindersCollector, StationRemindersWriter, build_station_reminders_router
 from .station_retention import configured_retention
 from .station_actions import StationActionExecutor, build_station_action_router
@@ -519,6 +520,11 @@ if MODE == "production" and station_reminders is not None:
         and os.getenv("PANEL_STATION_REMINDER_WRITES_ENABLED", "").strip().lower() == "true",
     )
 app.include_router(build_station_reminders_router(station_reminders))
+app.include_router(build_reminder_dictation_router(
+    lambda capability: MODE == "production" and station_reminders is not None
+    and station_reminders.writer is not None and station_reminders.writer.allowed(capability),
+))
+
 if ble_strip is not None and MODE == "production":
     app.include_router(build_ble_strip_router(
         ble_strip, lambda: access_policy,

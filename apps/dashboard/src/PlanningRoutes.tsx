@@ -1002,7 +1002,9 @@ function CalendarDetailSheet({
         {event.location && <p className="calendar-detail__location">{event.location}</p>}
         {event.notes && <div className="calendar-detail__notes"><span>Заметки</span><p>{event.notes}</p></div>}
       </div>
-      {!deleted && !canEdit && !canDelete && <p className="calendar-detail__readonly">Только просмотр · редактирование недоступно</p>}
+      {!deleted && !canEdit && !canDelete && <p className="calendar-detail__readonly">{event.providerWriteState === "unavailable"
+        ? "Источник пока не подтвердил возможность изменить это событие."
+        : "Только просмотр · редактирование недоступно"}</p>}
       {deleted && <p className="calendar-detail__readonly">Событие удалено.</p>}
       <section className="calendar-detail__metadata" aria-label="Источник и состояние">
         <h3>Источник и состояние</h3>
@@ -1295,6 +1297,12 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
   function selectDate(localDate: string): void {
     setSelectedDate(localDate);
     setSelectedEvent(null);
+  }
+
+  function navigateDay(delta: number): void {
+    const nextDay = addCalendarDays(selectedDate, delta);
+    setVisibleMonthKey(calendarMonthKeyForDate(nextDay));
+    selectDate(nextDay);
   }
 
   function navigateMonth(delta: number): void {
@@ -1757,7 +1765,13 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
             </section>
             <section className="calendar-selected-day" data-testid="planning-calendar-selected-day" aria-labelledby="planning-calendar-selected-day-heading">
               <div className="calendar-selected-day__heading">
-                <h2 id="planning-calendar-selected-day-heading" data-testid="planning-calendar-selected-day-heading">{calendarDayLabel(selectedDate)}</h2>
+                <div className="calendar-selected-day__navigation">
+                  <button type="button" className="planning-secondary-button" aria-label="Предыдущий день"
+                    onClick={() => navigateDay(-1)}>‹</button>
+                  <h2 id="planning-calendar-selected-day-heading" data-testid="planning-calendar-selected-day-heading" aria-live="polite">{calendarDayLabel(selectedDate)}</h2>
+                  <button type="button" className="planning-secondary-button" aria-label="Следующий день"
+                    onClick={() => navigateDay(1)}>›</button>
+                </div>
                 <button
                   type="button"
                   className="planning-secondary-button calendar-selected-day__expand"

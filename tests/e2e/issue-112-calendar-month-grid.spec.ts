@@ -93,6 +93,27 @@ test.describe("Issue #112 Calendar Slice A", () => {
     await page.clock.install({ time: "2026-08-12T12:00:00Z" });
   });
 
+  test("selected-day arrows cross the month boundary and preserve touch targets", async ({ page }) => {
+    await page.clock.setFixedTime("2026-08-31T12:00:00Z");
+    await installCalendarFixture(page);
+    await page.goto("/calendar");
+    const day = page.getByTestId("planning-calendar-selected-day");
+    const next = day.getByRole("button", { name: "Следующий день" });
+    const previous = day.getByRole("button", { name: "Предыдущий день" });
+    await expect(day.getByRole("heading")).toContainText("31 августа");
+    for (const control of [previous, next]) {
+      const box = await control.boundingBox();
+      expect(box?.width).toBeGreaterThanOrEqual(48);
+      expect(box?.height).toBeGreaterThanOrEqual(48);
+    }
+    await next.click();
+    await expect(page.getByTestId("planning-calendar-month-heading")).toHaveText("Сентябрь 2026");
+    await expect(day.getByRole("heading")).toContainText("1 сентября");
+    await previous.click();
+    await expect(page.getByTestId("planning-calendar-month-heading")).toHaveText("Август 2026");
+    await expect(day.getByRole("heading")).toContainText("31 августа");
+  });
+
   test("renders a real month, selected-day agenda, source colors, safe boundaries, and review screenshots", async ({ page }, testInfo) => {
     const methods = await installCalendarFixture(page);
     await page.goto("/calendar");

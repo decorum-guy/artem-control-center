@@ -32,7 +32,7 @@ async function formFixtures(page: Page) {
     canEdit: true, canDelete: true, voiceTargetConfigured: true,
     items: [{
       id: "a".repeat(64), version: "b".repeat(64), title: "Тестовое напоминание",
-      dueAt: "2026-11-26T18:30:00+03:00", timezone: "Europe/Moscow",
+      dueAt: new Date(Date.now() + 86_400_000).toISOString(), timezone: "Europe/Moscow",
       repeats: false, scheduleMode: "once", delivery: "station"
     }]
   }));
