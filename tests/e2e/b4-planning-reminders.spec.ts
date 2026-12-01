@@ -15,7 +15,7 @@ test("native Alice reminders move and disappear on the opened page", async ({ pa
     methods.push(route.request().method());
     return route.fulfill({ json: { status: "fresh", observedAt: "2026-11-24T00:35:00Z", items } });
   });
-  await page.clock.install();
+  await page.clock.install({ time: new Date("2026-11-24T02:30:00Z") });
   await page.goto("/reminders");
   const alice = page.getByRole("region", { name: "Напоминания Алисы" });
   await expect(alice.getByText(target.title)).toBeVisible();
@@ -129,7 +129,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
       }));
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize(viewport);
-    await page.clock.install();
+    await page.clock.install({ time: new Date("2026-11-24T02:30:00Z") });
     await page.goto("/reminders");
     await unlockTouchLockIfNeeded(page);
     const section = page.getByTestId("alice-reminders");
@@ -213,4 +213,42 @@ test("V3 reminder fields use themed touch controls inside the sheet", async ({ p
     await page.getByRole("option", { name: "Каждую неделю" }).click();
     await expect(editor.getByRole("button", { name: /^Повтор ·/ })).toHaveText(/Каждую неделю/);
   }
+});
+
+test("expires single reminders locally and deletes another from the list after confirmation", async ({ page }) => {
+  const now = new Date("2026-11-30T13:54:59Z");
+  await page.clock.install({ time: now });
+  const version = "b".repeat(64);
+  const nextId = "c".repeat(64);
+  const soon = { id: "a".repeat(64), title: "Близкое напоминание", dueAt: "2026-11-30T13:55:02Z",
+    timezone: "Europe/Moscow", repeats: false, version };
+  let items = [soon, { ...soon, id: nextId, title: "Напоминание для удаления", dueAt: "2026-11-30T15:00:00Z" },
+    { ...soon, id: "e".repeat(64), title: "Повторяющаяся серия", repeats: true }];
+  let deletions = 0;
+  await page.route(/\/api\/v1\/station\/reminders(?:\/[a-f0-9]+)?$/, (route) => {
+    if (route.request().method() === "DELETE") {
+      expect(route.request().url()).toContain(nextId);
+      expect(route.request().postDataJSON().expectedVersion).toBe(version);
+      deletions += 1;
+      items = items.filter((item) => item.id !== nextId);
+    }
+    return route.fulfill({ json: { status: "fresh", observedAt: now.toISOString(),
+      items, canDelete: true, canEdit: true } });
+  });
+  await page.goto("/reminders");
+  await unlockTouchLockIfNeeded(page);
+  const list = page.getByTestId("alice-reminders");
+  await expect(list.getByText(soon.title)).toBeVisible();
+  await page.clock.fastForward(4000);
+  await expect(list.getByText(soon.title)).toHaveCount(0);
+  await expect(list.getByText("Повторяющаяся серия")).toBeVisible();
+  const row = list.getByRole("listitem").filter({ hasText: "Напоминание для удаления" });
+  await row.getByRole("button", { name: "Удалить", exact: true }).click();
+  await expect(page.getByTestId("alice-reminder-editor")).toHaveCount(0);
+  const confirmation = page.getByTestId("alice-reminder-delete");
+  await expect(confirmation).toBeVisible();
+  expect(deletions).toBe(0);
+  await confirmation.getByRole("button", { name: "Подтвердить удаление" }).click();
+  await expect(row).toHaveCount(0);
+  expect(deletions).toBe(1);
 });

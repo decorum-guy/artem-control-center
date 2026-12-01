@@ -4,7 +4,7 @@ import type { PlanningCalendarEvent } from "@artem/contracts";
 import { addCalendarDays, DEFAULT_PLANNING_TIME_ZONE } from "./calendarRange";
 import {
   calendarDurationPresets, calendarEditorFromParsedBody, calendarEditorWithDuration,
-  calendarEditorWithStart, calendarEventBodyFromEditor, initialCalendarEventEditorState,
+  calendarEditorWithStart, calendarEventBodyFromEditor, calendarEventPatchFromEditor, initialCalendarEventEditorState,
   type CalendarEditorDestination
 } from "./calendarEventEditor";
 import { CalendarTimePicker } from "./CalendarTimePicker";
@@ -40,7 +40,8 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   conflict: boolean;
   onReload: () => Promise<void>;
 }) {
-  const [form, setForm] = useState(() => initialCalendarEventEditorState(selectedDate, destinations.find((destination) => destination.writable)?.id ?? destinations[0]?.id ?? "", event));
+  const [initialForm] = useState(() => initialCalendarEventEditorState(selectedDate, destinations.find((destination) => destination.writable)?.id ?? destinations[0]?.id ?? "", event));
+  const [form, setForm] = useState(initialForm);
   const [activeTime, setActiveTime] = useState<"start" | "end">("start");
   const [saving, setSaving] = useState(false);
   const [phraseOpen, setPhraseOpen] = useState(false);
@@ -51,7 +52,9 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   const titleRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const destination = destinations.find((item) => item.id === form.destinationId) ?? destinations[0];
-  const validation = calendarEventBodyFromEditor(form);
+  const validation = mode === "edit" && destination?.providerKind === "icloud"
+    ? calendarEventPatchFromEditor(initialForm, form, event)
+    : calendarEventBodyFromEditor(form);
   const previewSaveState = calendarEventPreviewSaveState(preview, proposalAccepted);
   const fields = preview?.candidate?.fields ?? {};
 
@@ -139,7 +142,7 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
       <label className="calendar-editor__field"><span className="calendar-editor__field-label">Заметки <small>необязательно</small></span><textarea value={form.notes} maxLength={4000} rows={2} onChange={(change) => setForm({ ...form, notes: change.target.value })} /></label>
       <p className="calendar-editor__timezone">Часовой пояс: {form.timezone}</p>
       {validation.error && form.title.trim() && <p className="calendar-editor__error" role="status">{validation.error}</p>}
-      {conflict && <div className="calendar-editor__conflict" role="alert"><strong>Событие изменилось</strong><p>Перечитайте актуальную запись перед сохранением.</p><button type="button" className="planning-secondary-button" onClick={() => void onReload()}>Перечитать событие</button></div>}
+      {conflict && <div className="calendar-editor__conflict" role="alert"><strong>Перечитайте событие</strong><p>Перед сохранением нужна актуальная версия записи.</p><button type="button" className="planning-secondary-button" onClick={() => void onReload()}>Перечитать событие</button></div>}
       {mode === "create" && <details className="calendar-editor__phrase" open={phraseOpen} onToggle={(event) => setPhraseOpen(event.currentTarget.open)}>
         <summary>Ввести фразой</summary>
         <div className="calendar-editor__phrase-body">

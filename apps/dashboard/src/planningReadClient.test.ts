@@ -893,12 +893,11 @@ describe("fixed Planning read client", () => {
     expect(fetchMock.mock.calls[2][1]?.headers).toMatchObject({ "Idempotency-Key": "calendar-delete-001", "If-Match": "2" });
   });
 
-  it("uses provider routes without replaying create and only reads back uncertain update/delete", async () => {
+  it("uses provider routes without replaying create and only reads back uncertain delete", async () => {
     const updated = { ...providerCalendarEvent, title: "Провайдерская правка", version: 3 };
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockRejectedValueOnce(new Error("provider create response lost"))
       .mockRejectedValueOnce(new Error("provider edit response lost"))
-      .mockResolvedValueOnce(new Response(JSON.stringify(eventObjectEnvelope(updated)), { status: 200 }))
       .mockRejectedValueOnce(new Error("provider delete response lost"))
       .mockResolvedValueOnce(new Response(JSON.stringify(eventObjectEnvelope({ ...updated, deletedAt: "2026-08-12T09:04:00Z", version: 4 })), { status: 200 }));
 
@@ -915,7 +914,7 @@ describe("fixed Planning read client", () => {
       eventId: providerCalendarEvent.id,
       expectedVersion: 2,
       body: { title: "Провайдерская правка" }
-    })).rejects.toMatchObject({ mutationCode: "uncertain", reconciledObject: expect.objectContaining({ title: "Провайдерская правка" }) });
+    })).rejects.toMatchObject({ mutationCode: "uncertain", reconciledObject: null });
 
     await expect(mutatePlanningProviderEvent({
       action: "delete",
@@ -925,11 +924,10 @@ describe("fixed Planning read client", () => {
       body: {}
     })).rejects.toMatchObject({ mutationCode: "uncertain", reconciledObject: expect.objectContaining({ deletedAt: "2026-08-12T09:04:00Z" }) });
 
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
       "/api/v1/planning/provider-events",
       `/api/v1/planning/provider-events/${providerCalendarEvent.id}`,
-      `/api/v1/planning/events/${providerCalendarEvent.id}`,
       `/api/v1/planning/provider-events/${providerCalendarEvent.id}`,
       `/api/v1/planning/events/${providerCalendarEvent.id}`
     ]);
@@ -943,7 +941,6 @@ describe("fixed Planning read client", () => {
   it("does not replay provider uncertainty codes", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "provider_mutation_uncertain" }), { status: 503 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(eventObjectEnvelope({ ...providerCalendarEvent, title: "Подтверждено", version: 3 })), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "idempotency_in_progress" }), { status: 409 }));
 
     await expect(mutatePlanningProviderEvent({
@@ -952,7 +949,7 @@ describe("fixed Planning read client", () => {
       eventId: providerCalendarEvent.id,
       expectedVersion: 2,
       body: { title: "Подтверждено" }
-    })).rejects.toMatchObject({ mutationCode: "uncertain", reconciledObject: expect.objectContaining({ title: "Подтверждено" }) });
+    })).rejects.toMatchObject({ mutationCode: "uncertain", reconciledObject: null });
 
     await expect(mutatePlanningProviderEvent({
       action: "create",
@@ -961,10 +958,9 @@ describe("fixed Planning read client", () => {
       body: { title: "Не дублировать" }
     })).rejects.toMatchObject({ mutationCode: "uncertain", reconciledObject: null });
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
       `/api/v1/planning/provider-events/${providerCalendarEvent.id}`,
-      `/api/v1/planning/events/${providerCalendarEvent.id}`,
       "/api/v1/planning/provider-events"
     ]);
   });

@@ -66,9 +66,11 @@ from .host_battery import router as host_battery_router
 from .runtime_control import router as runtime_control_router
 from .system_controls import WindowsSystemControls, build_system_controls_router
 from .panel_brightness import PanelBrightnessBridge
+from .alice_native_devices import AliceNativeDevices
 from .settings import IntegrationSettings
 from .ble_strip import ADDRESS as BLE_ADDRESS, BleStripManager, build_ble_strip_router
 from .station_playback import StationPlaybackCollector, StationPlaybackSettings, build_station_playback_router
+from .reminder_dictation import build_reminder_dictation_router
 from .station_reminders import StationRemindersCollector, StationRemindersWriter, build_station_reminders_router
 from .station_retention import configured_retention
 from .station_actions import StationActionExecutor, build_station_action_router
@@ -304,9 +306,11 @@ voice_feedback = (
     if os.getenv("PANEL_ALICE_VOICE_FEEDBACK_ENABLED", "").strip().lower() == "true"
     else None
 )
+native_alice_devices: AliceNativeDevices | None = None
 tv_voice = None
 tv_executor_token = os.getenv("PANEL_TV_EXECUTOR_TOKEN_FILE")
-if (MODE == "production" and SETTINGS.tv_voice_enabled and tv_executor_token
+if (MODE == "production" and SETTINGS.tv_voice_enabled and not SETTINGS.alice_native_devices_enabled
+        and tv_executor_token
         and re.fullmatch(r"media_player\.[a-z0-9_]+", SETTINGS.tv_voice_station_entity)):
     tv_voice = TVVoiceBridge(
         station_entity=SETTINGS.tv_voice_station_entity,
@@ -452,6 +456,8 @@ async def lifespan(_: FastAPI):
         ble_strip.start()
     if panel_brightness is not None:
         panel_brightness.start()
+    if native_alice_devices is not None:
+        native_alice_devices.start()
     async def watch_music_connections() -> None:
         next_probe = 0.0
         while True:
@@ -494,6 +500,8 @@ async def lifespan(_: FastAPI):
             await coffee_delayed_start_scheduler.close()
         if voice_feedback is not None:
             await voice_feedback.close()
+        if native_alice_devices is not None:
+            await native_alice_devices.close()
         await runtime.close()
         if tv_voice is not None:
             await tv_voice.close()
@@ -528,6 +536,11 @@ if MODE == "production" and station_reminders is not None:
         and os.getenv("PANEL_STATION_REMINDER_WRITES_ENABLED", "").strip().lower() == "true",
     )
 app.include_router(build_station_reminders_router(station_reminders))
+app.include_router(build_reminder_dictation_router(
+    lambda capability: MODE == "production" and station_reminders is not None
+    and station_reminders.writer is not None and station_reminders.writer.allowed(capability),
+))
+
 if ble_strip is not None and MODE == "production":
     app.include_router(build_ble_strip_router(
         ble_strip, lambda: access_policy,
@@ -1617,6 +1630,7 @@ def _read_only_capability_enabled(capability_id: str) -> bool:
         "rog_g703": SETTINGS.rog_g703_enabled,
         "rog_g703_alice": SETTINGS.rog_g703_alice_enabled,
         "tv_voice": tv_voice is not None and SETTINGS.writes_enabled,
+        "alice_native_devices": native_alice_devices is not None and SETTINGS.writes_enabled,
         "panel_brightness_voice": panel_brightness is not None and SETTINGS.writes_enabled,
         "kiosk_controls": _bool_env("PANEL_KIOSK_CONTROLS_ENABLED"),
         "panel_update_controls": _bool_env("PANEL_UPDATE_CONTROLS_ENABLED"),

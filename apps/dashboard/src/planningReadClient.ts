@@ -1707,7 +1707,9 @@ export async function mutatePlanningProviderEvent(
   const body = JSON.stringify(request.action === "create" ? { calendar_id: request.destinationId, ...request.body } : request.action === "delete" ? {} : request.body);
   const method: "POST" | "PATCH" | "DELETE" = request.action === "create" ? "POST" : request.action === "edit" ? "PATCH" : "DELETE";
   const reconcileUncertain = async (uncertain: PlanningMutationError): Promise<never> => {
-    if (request.action !== "create" && request.eventId) {
+    // The canonical projection cannot verify iCloud-only fields such as VALARM.
+    // Only the provider's own completed edit response can confirm preservation.
+    if (request.action === "delete" && request.eventId) {
       try {
         const reconciled = await readPlanningEventById(request.eventId, request.signal);
         if (eventReconciliationMatches({

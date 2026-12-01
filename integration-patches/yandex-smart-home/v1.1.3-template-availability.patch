@@ -1,0 +1,36 @@
+diff --git a/custom_components/yandex_smart_home/capability_custom.py b/custom_components/yandex_smart_home/capability_custom.py
+index 89c52ef..383c091 100644
+--- a/custom_components/yandex_smart_home/capability_custom.py
++++ b/custom_components/yandex_smart_home/capability_custom.py
+@@ -8,7 +8,7 @@ import itertools
+ import logging
+ from typing import TYPE_CHECKING, Any, Protocol, Self, cast, override
+
+-from homeassistant.const import CONF_STATE_TEMPLATE, STATE_OFF, STATE_ON, STATE_UNKNOWN
++from homeassistant.const import CONF_STATE_TEMPLATE, STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+ from homeassistant.core import Context, HomeAssistant, callback
+ from homeassistant.exceptions import TemplateError
+ from homeassistant.helpers.service import async_call_from_config
+@@ -174,10 +174,21 @@ class CustomOnOffCapability(CustomCapability, OnOffCapability):
+             return None
+
+         if self._value_template is not None:
+-            return bool(self._get_source_value() == STATE_ON)
++            value = self._get_source_value()
++            if value in (STATE_UNAVAILABLE, STATE_UNKNOWN):
++                return None
++            return value == STATE_ON
+
+         return False
+
++    @override
++    def check_value_change(self, other: Self | None) -> bool:
++        # Replace a queued known value when this template loses its observation.
++        # The notifier omits capabilities whose current value is None.
++        if self._value_template is not None and self.get_value() is None:
++            return other is not None and other.get_value() is not None
++        return super().check_value_change(other)
++
+     @override
+     async def _set_instance_state(self, context: Context, state: OnOffCapabilityInstanceActionState) -> None:
+         """Change the capability state (if wasn't overriden by the user)."""

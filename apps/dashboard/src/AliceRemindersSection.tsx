@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { StationReminderList } from "@artem/contracts";
 import { DEFAULT_PLANNING_TIME_ZONE } from "./calendarRange";
+import { ReminderDictation } from "./ReminderDictation";
 import { useNoticeCenter } from "./NoticeCenter";
 import { useInteractionLock } from "./InteractionLock";
 import { PlanningSheet } from "./PlanningRoutePrimitives";
@@ -63,13 +64,12 @@ function fields(date: Date) {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
-function ReminderEditor({ item, writable, voiceReady, canDelete, onClose, onSave }: {
+function ReminderEditor({ item, writable, voiceReady, onClose, onSave }: {
   item: Reminder | null;
   writable: boolean;
   voiceReady: boolean;
   onClose: () => void;
-  canDelete: boolean;
-  onSave: (draft: ReminderDraft, deleting?: boolean) => Promise<void>;
+  onSave: (draft: ReminderDraft) => Promise<void>;
 }) {
   const scheduleMode = item?.scheduleMode ?? (item?.repeats ? "unknown" : "once");
   const canChangeSchedule = scheduleMode !== "unknown";
@@ -80,7 +80,6 @@ function ReminderEditor({ item, writable, voiceReady, canDelete, onClose, onSave
   const [time, setTime] = useState(initial.time);
   const [delivery, setDelivery] = useState<Delivery>(voiceReady ? "station" : "phone");
   const [repeat, setRepeat] = useState(scheduleMode);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,13 +92,13 @@ function ReminderEditor({ item, writable, voiceReady, canDelete, onClose, onSave
   if (repeat !== "unknown" && (!item || repeat !== scheduleMode)) draft.repeat = repeat;
   if (!item) draft.delivery = delivery;
 
-  async function submit(deleting = false) {
+  async function submit() {
     if (pending.current || !writable) return;
     pending.current = true;
     setSaving(true);
     setError(null);
     try {
-      await onSave(draft, deleting);
+      await onSave(draft);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : writeErrors.unconfirmed);
       if (!(reason instanceof Error) || reason.message === writeErrors.unconfirmed) setUnconfirmed(true);
@@ -119,6 +118,8 @@ function ReminderEditor({ item, writable, voiceReady, canDelete, onClose, onSave
         <label>О чём напомнить
           <input required maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
         </label>
+        <ReminderDictation mode={item ? "edit" : "create"} disabled={!writable || saving}
+          onText={(text) => setTitle((current) => [current.trim(), text].filter(Boolean).join(" ").slice(0, 200))} />
         {item?.repeats && <p className="planning-route-note">Изменения относятся ко всей серии. Дата в форме — её начало.</p>}
         {!item && (
           <div className="planning-alice-reminders-presets" role="group" aria-label="Быстрый выбор времени">
@@ -174,23 +175,67 @@ function ReminderEditor({ item, writable, voiceReady, canDelete, onClose, onSave
           disabled={saving || unconfirmed || !title.trim() || !Object.keys(draft).length}>
           {saving ? "Проверяем в Алисе…" : "Сохранить"}
         </button>
-        {item && canDelete && (confirmDelete ? <div>
-          <p>{item.repeats ? "Удалить всю серию напоминаний?" : "Удалить напоминание?"}</p>
-          <button type="button" className="planning-secondary-button" disabled={!writable || saving || unconfirmed}
-            onClick={() => void submit(true)}>Подтвердить удаление</button>
-          <button type="button" className="planning-secondary-button" disabled={saving}
-            onClick={() => setConfirmDelete(false)}>Отмена</button>
-        </div> : <button type="button" className="planning-secondary-button" disabled={saving || unconfirmed}
-          onClick={() => setConfirmDelete(true)}>{item.repeats ? "Удалить всю серию" : "Удалить напоминание"}</button>)}
       </form>
     </PlanningSheet>
   );
+}
+
+function DeleteReminderDialog({ item, writable, onClose, onDelete }: {
+  item: Reminder;
+  writable: boolean;
+  onClose: () => void;
+  onDelete: () => Promise<void>;
+}) {
+  const pending = useRef(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const title = item.repeats ? "Удалить всю серию напоминаний?" : "Удалить напоминание?";
+
+  async function remove() {
+    if (!writable || pending.current || unconfirmed) return;
+    pending.current = true;
+    setDeleting(true);
+    setError(null);
+    try {
+      await onDelete();
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : writeErrors.unconfirmed;
+      setUnconfirmed(message === writeErrors.unconfirmed);
+      setError(message);
+    } finally {
+      pending.current = false;
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <PlanningSheet title={title} eyebrow="Алиса" testId="alice-reminder-delete"
+      onClose={() => { if (!pending.current) onClose(); }}
+      footer={<div className="calendar-detail__actions">
+        <button type="button" className="planning-secondary-button" disabled={deleting} onClick={onClose}>Отмена</button>
+        <button type="button" className="planning-primary-button" disabled={!writable || deleting || unconfirmed}
+          onClick={() => void remove()}>{deleting ? "Проверяем в Алисе…" : "Подтвердить удаление"}</button>
+      </div>}>
+      <p>{item.title}</p>
+      {!writable && <p role="status">Дождитесь обновления списка Алисы.</p>}
+      {error && <p role="alert">{error}</p>}
+    </PlanningSheet>
+  );
+}
+
+function expiration(item: Reminder): number {
+  if (item.repeats || !item.dueAt) return Infinity;
+  const time = Date.parse(item.dueAt);
+  return Number.isFinite(time) ? time : Infinity;
 }
 
 export function AliceRemindersSection() {
   const [list, setList] = useState<StationReminderList>();
   const [readFailed, setReadFailed] = useState(false);
   const [editor, setEditor] = useState<Reminder | "new" | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Reminder | null>(null);
+  const [now, setNow] = useState(Date.now);
   const { showNotice } = useNoticeCenter();
   const { guardMutation } = useInteractionLock();
   const { copy } = useInterfaceCopy();
@@ -206,7 +251,16 @@ export function AliceRemindersSection() {
       ? "Колонка для озвучивания не настроена"
       : syncProblem && confirmed ? "" : statusText[status];
   const writable = status === "fresh" && !readFailed;
-  const showEmpty = list?.items.length === 0 && (status === "fresh" || confirmed);
+  const activeItems = list?.items.filter((item) => expiration(item) > now) ?? [];
+  const nextExpiration = activeItems.reduce((next, item) => Math.min(next, expiration(item)), Infinity);
+  const showEmpty = Boolean(list && activeItems.length === 0 && (status === "fresh" || confirmed));
+
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiration)) return;
+    const delay = Math.min(2_147_483_647, Math.max(0, nextExpiration - Date.now()));
+    const timer = window.setTimeout(() => setNow(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [nextExpiration, now]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -238,7 +292,11 @@ export function AliceRemindersSection() {
             }
             return next;
           });
-          if (next.status === "auth_required" || next.status === "not_configured") setEditor(null);
+          setNow(Date.now());
+          if (next.status === "auth_required" || next.status === "not_configured") {
+            setEditor(null);
+            setDeleteTarget(null);
+          }
           setReadFailed(false);
         }
       } catch {
@@ -261,18 +319,18 @@ export function AliceRemindersSection() {
     };
   }, []);
 
-  async function save(draft: ReminderDraft, deleting = false) {
-    if (!editor || !guardMutation()) throw new Error("Панель заблокирована.");
-    const editing = editor !== "new";
+  async function save(target: Reminder | "new", draft: ReminderDraft, deleting = false) {
+    if (!guardMutation()) throw new Error("Панель заблокирована.");
+    const editing = target !== "new";
     if (!writable || !(deleting ? list?.canDelete : editing ? (list?.canEdit ?? list?.canReschedule) : list?.canCreate)) throw new Error(writeErrors.source_unavailable);
     const endpoint = "/api/v1/station/reminders";
     const base = { attemptId: crypto.randomUUID() };
     readEpoch.current += 1;
     try {
-      const response = await fetch(editing ? `${endpoint}/${editor.id}` : endpoint, {
+      const response = await fetch(editing ? `${endpoint}/${target.id}` : endpoint, {
         method: deleting ? "DELETE" : editing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json", "X-Panel-Intent": "station-reminders" },
-        body: JSON.stringify(editing ? { ...base, ...(deleting ? {} : draft), expectedVersion: editor.version } : { ...base, ...draft })
+        body: JSON.stringify(editing ? { ...base, ...(deleting ? {} : draft), expectedVersion: target.version } : { ...base, ...draft })
       });
       const result = await response.json();
       if (!response.ok) {
@@ -287,7 +345,8 @@ export function AliceRemindersSection() {
         title: deleting ? "Запись удалена из Алисы." : editing ? "Напоминание обновилось в Алисе." : "Напоминание добавлено в Алису.",
         detail: "Изменение подтверждено повторным чтением."
       });
-      setEditor(null);
+      if (deleting) setDeleteTarget(null);
+      else setEditor(null);
     } catch (error) {
       if (error instanceof TypeError || error instanceof SyntaxError) throw new Error(writeErrors.unconfirmed);
       throw error;
@@ -317,9 +376,9 @@ export function AliceRemindersSection() {
         {showEmpty && <p data-testid="alice-reminders-empty">
           {writable ? "Активных напоминаний Алисы нет." : "В последнем списке напоминаний не было."}
         </p>}
-        {Boolean(list?.items.length) && (
+        {activeItems.length > 0 && (
           <ul className="planning-route-list">
-            {list?.items.map((item) => (
+            {activeItems.map((item) => (
               <li key={item.id} className="planning-route-row reminder-route-row">
                 <div className="planning-route-row__main">
                   <span className="planning-route-row__eyebrow">
@@ -328,10 +387,16 @@ export function AliceRemindersSection() {
                   </span>
                   <strong>{item.title}</strong>
                 </div>
-                {(list.canEdit ?? list.canReschedule) && item.version && (
-                  <button type="button" className="planning-secondary-button" aria-disabled={!writable || undefined}
-                    onClick={() => { if (writable) setEditor(item); }}>{item.repeats ? "Изменить серию" : "Изменить"}</button>
-                )}
+                <div className="planning-alice-reminder-actions">
+                  {(list?.canEdit ?? list?.canReschedule) && item.version && (
+                    <button type="button" className="planning-secondary-button" disabled={!writable}
+                      onClick={() => setEditor(item)}>{item.repeats ? "Изменить серию" : "Изменить"}</button>
+                  )}
+                  {list?.canDelete && item.version && (
+                    <button type="button" className="planning-secondary-button" disabled={!writable}
+                      onClick={() => setDeleteTarget(item)}>{item.repeats ? "Удалить серию" : "Удалить"}</button>
+                  )}
+                </div>
               </li>
             ))}
           </ul>
@@ -339,9 +404,11 @@ export function AliceRemindersSection() {
       </section>
       {editor && <ReminderEditor item={editor === "new" ? null : editor}
         writable={writable && Boolean(editor === "new" ? list?.canCreate : list?.canEdit ?? list?.canReschedule)}
-          canDelete={Boolean(list?.canDelete)}
         voiceReady={list?.voiceTargetConfigured !== false}
-        onClose={() => setEditor(null)} onSave={save} />}
+        onClose={() => setEditor(null)} onSave={(draft) => save(editor, draft)} />}
+      {deleteTarget && <DeleteReminderDialog item={deleteTarget}
+        writable={writable && Boolean(list?.canDelete)}
+        onClose={() => setDeleteTarget(null)} onDelete={() => save(deleteTarget, {}, true)} />}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PlanningCalendarEvent } from "@artem/contracts";
 import {
   calendarEditorFromParsedBody, calendarEditorWithDuration, calendarEditorWithStart,
-  calendarEventBodyFromEditor, initialCalendarEventEditorState
+  calendarEventBodyFromEditor, calendarEventPatchFromEditor, initialCalendarEventEditorState
 } from "./calendarEventEditor";
 
 const event: PlanningCalendarEvent = {
@@ -30,6 +30,29 @@ describe("Calendar structured editor body", () => {
       start_at_utc: event.startAtUtc, end_at_utc: event.endAtUtc
     });
   });
+
+  it("sends only the title for a provider edit despite displayed minute precision and bounded notes", () => {
+    const state = initialCalendarEventEditorState("2026-08-12", "icloud", {
+      ...event, startAtUtc: "2026-08-12T15:30:43Z", endAtUtc: "2026-08-12T16:45:53Z",
+      notes: "  Original description  "
+    });
+    expect(calendarEventPatchFromEditor(state, state).body).toBeNull();
+    expect(calendarEventPatchFromEditor(state, { ...state, title: "Новое название" }).body)
+      .toEqual({ title: "Новое название" });
+    expect(calendarEventPatchFromEditor(state, { ...state, endTime: "20:00", location: "" }).body)
+      .toEqual({ end_at_utc: "2026-08-12T17:00:00Z", location: null });
+  });
+
+  it.each(["2026-08-12T16:45:53Z", "2026-08-12T16:30:18Z"])(
+    "sets an exact hour from the original start when the original end is %s",
+    (endAtUtc) => {
+      const original = { ...event, startAtUtc: "2026-08-12T15:30:43Z", endAtUtc };
+      const initial = initialCalendarEventEditorState("2026-08-12", "icloud", original);
+      const patch = calendarEventPatchFromEditor(initial, calendarEditorWithDuration(initial, 60), original);
+      expect(patch.body).toEqual({ end_at_utc: "2026-08-12T16:30:43Z" });
+      expect((Date.parse(patch.body!.end_at_utc!) - Date.parse(original.startAtUtc)) / 1000).toBe(3600);
+    }
+  );
 
   it("uses inclusive dates in the form and exclusive dates in the all-day mutation", () => {
     const allDay = { ...event, allDay: true, startAtUtc: null, endAtUtc: null, startDate: "2026-08-12", endDateExclusive: "2026-08-15" };
