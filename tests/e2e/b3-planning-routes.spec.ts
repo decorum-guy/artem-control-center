@@ -113,7 +113,9 @@ test.describe("B3 Planning monitoring routes", () => {
     await expect(page.getByTestId("route-calendar")).toBeVisible();
     await expect(page.getByTestId("planning-calendar-all-day-band")).toBeVisible();
     await expect(page.getByTestId("planning-calendar-event-row")).toHaveCount(6);
-    await expect(page.getByTestId("planning-calendar-event-row").filter({ hasText: "Первая пересекающаяся встреча" })).toContainText("Пересекается");
+    const overlapping = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Первая пересекающаяся встреча" });
+    await expect(overlapping).toHaveAttribute("data-overlap", "true");
+    await expect(overlapping).not.toContainText("Пересекается");
     await expect(page.getByTestId("planning-calendar-event-row").filter({ hasText: "Граничная встреча" })).not.toContainText("Пересекается");
     await expect(page.getByTestId("planning-calendar-event-row").first()).toContainText("Локальный");
     await page.getByTestId("planning-calendar-event-row").first().tap();
