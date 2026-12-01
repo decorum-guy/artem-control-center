@@ -12,7 +12,7 @@ import {
   DEFAULT_PLANNING_TIME_ZONE,
   addCalendarDays
 } from "./calendarRange";
-import { CALENDAR_HOUR_HEIGHT, calendarDayGrid, type CalendarDaySlot } from "./calendarDayGrid";
+import { CALENDAR_HOUR_HEIGHT, CALENDAR_MIN_EVENT_HEIGHT, calendarDayGrid, type CalendarDaySlot } from "./calendarDayGrid";
 import { calendarMonthGrid, calendarMonthKeyForDate, shiftCalendarMonth } from "./calendarMonth";
 import {
   mutatePlanningEvent,
@@ -919,22 +919,19 @@ function calendarDetailTimeLabel(event: PlanningCalendarEvent): string {
   return `${start.time} — ${start.date === end.date ? "" : `${end.date} `}${end.time}`;
 }
 
-function CalendarEventRow({ event, overlap, now, onOpen, sourceStale, accentColor, markerStyle, slot }: { event: PlanningCalendarEvent; overlap: boolean; now: Date; onOpen: () => void; sourceStale: boolean; accentColor: string; markerStyle: "dots" | "bars"; slot?: CalendarDaySlot }) {
+function CalendarEventRow({ event, overlap, now, onOpen, sourceStale, markerStyle, slot }: { event: PlanningCalendarEvent; overlap: boolean; now: Date; onOpen: () => void; sourceStale: boolean; markerStyle: "dots" | "bars"; slot?: CalendarDaySlot }) {
   const state = eventTemporalState(event, now);
   const identity = calendarIdentityForEvent(event);
   return (
     <button
       type="button"
-      className={`planning-route-row calendar-event-row${slot ? " calendar-event-row--timed" : ""} calendar-event-row--${state}${overlap ? " calendar-event-row--overlap" : ""}`}
-      style={{
-        "--calendar-event-accent": accentColor,
-        ...(slot && {
-          top: slot.top, height: slot.height,
-          left: `${slot.lane / slot.lanes * 100}%`,
-          width: `calc(${100 / slot.lanes}% - 4px)`,
-          "--calendar-event-duration": `${slot.durationHeight}px`
-        })
-      } as CSSProperties}
+      className={`planning-route-row calendar-event-row${slot ? " calendar-event-row--timed" : ""} calendar-event-row--${state}`}
+      style={slot ? {
+        top: slot.top, height: slot.height,
+        left: `${slot.lane / slot.lanes * 100}%`,
+        width: `calc(${100 / slot.lanes}% - 4px)`,
+        "--calendar-event-duration": `${slot.durationHeight}px`
+      } as CSSProperties : undefined}
       title={slot ? `${slot.label} · ${event.title} · ${identity.calendarLabel}` : undefined}
       data-testid="planning-calendar-event-row"
       data-marker-style={markerStyle}
@@ -943,7 +940,7 @@ function CalendarEventRow({ event, overlap, now, onOpen, sourceStale, accentColo
       onClick={onOpen}
     >
       <span className="calendar-event-row__time">{slot?.label ?? "Весь день"}</span>
-      {markerStyle === "dots" && <span className="calendar-event-row__dot" data-testid="planning-calendar-event-color-dot" data-color={accentColor} aria-hidden="true" />}
+      {markerStyle === "dots" && <span className="calendar-event-row__dot" data-testid="planning-calendar-event-marker-dot" aria-hidden="true" />}
       <span className="planning-route-row__main">
         <strong>{event.title}</strong>
         <span className="planning-route-row__source planning-calendar-state-line">
@@ -955,41 +952,57 @@ function CalendarEventRow({ event, overlap, now, onOpen, sourceStale, accentColo
       <span className="calendar-event-row__badges">
         {state === "running" && <span className="calendar-badge calendar-badge--running">Идёт</span>}
         {state === "past" && <span className="calendar-badge">Завершено</span>}
-        {overlap && <span className="calendar-badge calendar-badge--overlap">Пересекается</span>}
       </span>
     </button>
   );
 }
 
-function CalendarSelectedDaySchedule({ date, events, sources, overrides, markerStyle, referenceTime, now, overlapIds, onOpen }: {
+const CALENDAR_NOW_TOP_INSET = 24;
+
+function CalendarSelectedDaySchedule({ date, events, sources, markerStyle, referenceTime, now, nowFocusRevision, overlapIds, onOpen }: {
   date: string;
   events: PlanningCalendarEvent[];
   sources: PlanningCalendarSource[];
-  overrides: Parameters<typeof calendarEventColor>[2];
   markerStyle: "dots" | "bars";
   referenceTime: Date;
   now: Date;
+  nowFocusRevision: number;
   overlapIds: Set<string>;
   onOpen: (event: PlanningCalendarEvent) => void;
 }) {
   const grid = useMemo(() => calendarDayGrid(date, events), [date, events]);
   const scrollport = useRef<HTMLDivElement>(null);
-  const positionedDate = useRef<string | null>(null);
+  const scrollPosition = useRef<{ date: string; focusRevision: number; followedTop: number | null } | null>(null);
   const nowPosition = grid.nowPosition(now);
-  const initialPosition = grid.slots[0]?.top ?? nowPosition ?? 8 * CALENDAR_HOUR_HEIGHT;
+  const initialPosition = grid.slots[0]?.top ?? 8 * CALENDAR_HOUR_HEIGHT;
 
   useLayoutEffect(() => {
-    if (positionedDate.current === date || !scrollport.current) return;
-    positionedDate.current = date;
-    scrollport.current.scrollTop = Math.max(0, (Math.floor(initialPosition / CALENDAR_HOUR_HEIGHT) - 1) * CALENDAR_HOUR_HEIGHT);
-    scrollport.current.scrollLeft = 0;
-  }, [date, initialPosition]);
+    const element = scrollport.current;
+    if (!element) return;
+    const previous = scrollPosition.current;
+    const dateChanged = previous?.date !== date;
+    const focusRequested = previous?.focusRevision !== nowFocusRevision;
+    if (nowPosition !== null && (dateChanged || focusRequested || previous?.followedTop != null)) {
+      element.scrollTop = Math.max(0, nowPosition - CALENDAR_NOW_TOP_INSET);
+      scrollPosition.current = { date, focusRevision: nowFocusRevision, followedTop: element.scrollTop };
+    } else if (dateChanged) {
+      element.scrollTop = Math.max(0, (Math.floor(initialPosition / CALENDAR_HOUR_HEIGHT) - 1) * CALENDAR_HOUR_HEIGHT);
+      scrollPosition.current = { date, focusRevision: nowFocusRevision, followedTop: null };
+    }
+    if (dateChanged) element.scrollLeft = 0;
+  }, [date, initialPosition, nowPosition, nowFocusRevision]);
+
+  function pauseFollowingOnManualScroll(element: HTMLDivElement): void {
+    const position = scrollPosition.current;
+    if (position?.followedTop == null) return;
+    const expected = Math.min(position.followedTop, element.scrollHeight - element.clientHeight);
+    if (Math.abs(element.scrollTop - expected) > 1) position.followedTop = null;
+  }
 
   function renderEvent(event: PlanningCalendarEvent, slot?: CalendarDaySlot) {
     const source = providerSourceForEvent(event, sources);
     return <CalendarEventRow key={event.id} event={event} slot={slot} overlap={overlapIds.has(event.id)}
-      now={referenceTime} accentColor={calendarEventColor(event, sources, overrides)}
-      markerStyle={markerStyle} sourceStale={providerSourceNeedsStaleCue(source)} onOpen={() => onOpen(event)} />;
+      now={referenceTime} markerStyle={markerStyle} sourceStale={providerSourceNeedsStaleCue(source)} onOpen={() => onOpen(event)} />;
   }
 
   const allDay = events.filter((event) => event.allDay);
@@ -1000,9 +1013,10 @@ function CalendarSelectedDaySchedule({ date, events, sources, overrides, markerS
         {allDay.map((event) => renderEvent(event))}
       </div>}
       {events.length === 0 && <p className="calendar-selected-day__empty" data-testid="planning-calendar-selected-day-empty">Нет событий</p>}
-      <div className="calendar-day-grid" ref={scrollport} tabIndex={0} role="region" aria-label="Расписание на сутки, московское время">
+      <div className="calendar-day-grid" ref={scrollport} tabIndex={0} role="region" aria-label="Расписание на сутки, московское время"
+        onScroll={(event) => pauseFollowingOnManualScroll(event.currentTarget)}>
         <div className="calendar-day-grid__canvas" data-testid="planning-calendar-day-grid"
-          style={{ height: grid.height + 52, "--calendar-day-lanes": grid.maxLanes } as CSSProperties}>
+          style={{ height: grid.height + CALENDAR_MIN_EVENT_HEIGHT, "--calendar-day-lanes": grid.maxLanes } as CSSProperties}>
           {grid.hours.map((hour) => <div className="calendar-day-grid__hour" key={hour.top} style={{ top: hour.top }}>
             <span>{hour.label}</span>
           </div>)}
@@ -1185,6 +1199,7 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
   const [expandedDay, setExpandedDay] = useState(false);
   const [calendarRefreshPending, setCalendarRefreshPending] = useState(false);
   const [liveNow, setLiveNow] = useState(() => new Date());
+  const [nowFocusRevision, setNowFocusRevision] = useState(0);
   const { status: accessStatus, available: accessAvailable, ensureCapability } = useAccess();
   const { guardMutation } = useInteractionLock();
   const { preferences: calendarDisplayPreferences } = useCalendarDisplayPreferences();
@@ -1377,13 +1392,21 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
   }
 
   function selectToday(): void {
-    const today = currentLocalDate(new Date(), DEFAULT_PLANNING_TIME_ZONE);
+    const now = new Date();
+    const today = currentLocalDate(now, DEFAULT_PLANNING_TIME_ZONE);
     setVisibleMonthKey(calendarMonthKeyForDate(today));
     selectDate(today);
+    focusCurrentCalendarTime(now);
+  }
+
+  function focusCurrentCalendarTime(now: Date): void {
+    setLiveNow(now);
+    setNowFocusRevision((value) => value + 1);
   }
 
   async function refreshCalendarData(): Promise<void> {
     if (calendarRefreshLockRef.current || routeRead.refreshing) return;
+    focusCurrentCalendarTime(new Date());
     calendarRefreshLockRef.current = true;
     setCalendarRefreshPending(true);
     const controller = new AbortController();
@@ -1842,9 +1865,8 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
                   {expandedDay ? "Свернуть день" : "Развернуть день"}
                 </button>
               </div>
-              <CalendarSelectedDaySchedule date={selectedDate} events={selectedDayEvents} sources={sources}
-                overrides={calendarDisplayPreferences?.overrides ?? []} markerStyle={calendarEventMarkerStyle}
-                referenceTime={referenceTime} now={liveNow} overlapIds={overlapIds} onOpen={setSelectedEvent} />
+              <CalendarSelectedDaySchedule date={selectedDate} events={selectedDayEvents} sources={sources} markerStyle={calendarEventMarkerStyle}
+                referenceTime={referenceTime} now={liveNow} nowFocusRevision={nowFocusRevision} overlapIds={overlapIds} onOpen={setSelectedEvent} />
             </section>
           </div>
         )}

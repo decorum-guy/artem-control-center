@@ -132,6 +132,7 @@ test.beforeEach(async ({ page }) => { await page.clock.install({ time: "2026-08-
 
 test("Calendar day/night visual review keeps the complete six-week month and agenda in 720px", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const data = await fixture(page);
   expect(page.viewportSize()).toEqual({ width: 1280, height: 720 });
   await page.goto("/calendar?date=2026-08-12&theme=day");
@@ -147,6 +148,7 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   const overlapRow = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Локальная встреча" });
   const ordinaryRow = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Обычная встреча" });
   await expect(overlapRow).toHaveAttribute("data-overlap", "true");
+  await expect(overlapRow).not.toContainText("Пересекается");
   const overlapGeometry = await overlapRow.boundingBox();
   const ordinaryGeometry = await ordinaryRow.boundingBox();
   const simultaneous = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Рабочая встреча" });
@@ -162,9 +164,12 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   await page.locator('[data-testid="planning-calendar-month-cell"][data-date="2026-08-14"]').tap();
   await expect(page.getByTestId("planning-calendar-event-row")).toHaveCount(4);
   await expect(page.getByTestId("planning-calendar-all-day-band")).toHaveCSS("background-color", /rgb/);
-  const dots = page.getByTestId("planning-calendar-event-color-dot");
+  const dots = page.getByTestId("planning-calendar-event-marker-dot");
   await expect(dots).toHaveCount(4);
-  expect(new Set(await dots.evaluateAll((items) => items.map((item) => item.getAttribute("data-color")))).size).toBeGreaterThanOrEqual(2);
+  expect(new Set(await dots.evaluateAll((items) => items.map((item) => getComputedStyle(item).backgroundColor))).size).toBe(1);
+  await expect(page.locator('[data-date="2026-08-14"]').getByTestId("planning-calendar-event-indicator")).toHaveCount(2);
+  const longTitle = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Очень длинное русское название" }).locator("strong");
+  expect(await longTitle.evaluate((title) => title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight))).toBeCloseTo(3, 0);
   await capture(page, testInfo, "day-multiple-calendars.png");
   data.setSourceStale(true);
   await page.getByTestId("planning-calendar-refresh").tap();
@@ -213,9 +218,9 @@ test("day grid keeps all-day events visible and opens a timed block in both orie
     expect((await allDay.boundingBox())!.y).toBe(band.y);
     await expect(scrollport.getByText("24:00", { exact: true })).toBeInViewport();
 
-    await scrollport.evaluate((element) => { element.scrollTop = 940; });
     await noHorizontalOverflow(page);
     const block = scrollport.getByRole("button", { name: /Домашние дела/ });
+    await block.scrollIntoViewIfNeeded();
     await expect(block).toBeInViewport();
     await capture(page, testInfo, `day-grid-${width}.png`);
     await block.tap();
@@ -223,10 +228,40 @@ test("day grid keeps all-day events visible and opens a timed block in both orie
   }
 });
 
-test("day arrows stay above full-width dates and portrait uses the entire schedule viewport", async ({ page }, testInfo) => {
+test("today opens at the current-time line, follows the clock and resumes after manual scroll", async ({ page }) => {
+  await fixture(page);
+  await page.goto("/calendar?theme=night");
+  const schedule = page.getByRole("region", { name: /Расписание на сутки/ });
+  const nowLine = schedule.locator(".calendar-day-grid__now");
+  const offset = () => nowLine.evaluate((line) => line.getBoundingClientRect().top - line.closest(".calendar-day-grid")!.getBoundingClientRect().top);
+  const scrollTop = () => schedule.evaluate((element) => element.scrollTop);
+  await expect.poll(offset).toBeCloseTo(24, 0);
+  const initialScroll = await scrollTop();
+
+  await page.clock.fastForward(2 * 60 * 60_000);
+  await expect.poll(scrollTop).toBeGreaterThan(initialScroll + 140);
+  await expect.poll(offset).toBeCloseTo(24, 0);
+
+  await schedule.hover();
+  await page.mouse.wheel(0, -250);
+  await expect.poll(offset).toBeGreaterThan(100);
+  const manualScroll = await scrollTop();
+  await page.clock.fastForward(30 * 60_000);
+  await expect.poll(offset).toBeGreaterThan(200);
+  expect(await scrollTop()).toBe(manualScroll);
+
+  await page.getByRole("button", { name: "Сегодня", exact: true }).tap();
+  await expect.poll(offset).toBeCloseTo(24, 0);
+  await page.mouse.wheel(0, -250);
+  await expect.poll(offset).toBeGreaterThan(100);
+  await page.getByTestId("planning-calendar-refresh").tap();
+  await expect.poll(offset).toBeCloseTo(24, 0);
+});
+
+test("day arrows stay above full-width dates and the schedule fills the viewport independently of the month", async ({ page }, testInfo) => {
   await fixture(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  for (const [width, height] of [[1280, 720], [712, 1195], [688, 1195]]) {
+  for (const [width, height] of [[1280, 720], [1272, 635], [712, 1195], [688, 1195]]) {
     await page.setViewportSize({ width, height });
     await page.goto("/calendar?date=2026-08-31&theme=night");
     const navigation = page.getByRole("group", { name: "Навигация по дням" });
@@ -249,38 +284,53 @@ test("day arrows stay above full-width dates and portrait uses the entire schedu
 
     const heading = page.getByTestId("planning-calendar-selected-day-heading");
     const pane = page.getByTestId("planning-calendar-selected-day");
-    const expectPortraitHeight = async () => {
-      const { actual, available } = await pane.evaluate((element) => {
+    const portrait = height > width;
+    const expectFullDayHeight = async () => {
+      const { actual, available } = await pane.evaluate((element, portrait) => {
         const viewport = element.closest(".v2-route-content")!;
         const style = getComputedStyle(viewport);
+        const bounds = viewport.getBoundingClientRect();
+        const day = element.getBoundingClientRect();
+        const bottom = bounds.top + viewport.clientHeight - parseFloat(style.paddingBottom);
         return {
-          actual: element.getBoundingClientRect().height,
-          available: viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+          actual: day.height,
+          available: bottom - (portrait ? bounds.top + parseFloat(style.paddingTop) : day.top)
         };
-      });
-      expect(available).toBeGreaterThan(height * 0.75);
+      }, portrait);
+      expect(available).toBeGreaterThan(height * (portrait ? 0.75 : 0.65));
       expect(Math.abs(actual - available)).toBeLessThanOrEqual(2);
     };
-    if (height > width) {
+    await expectFullDayHeight();
+    const initialDayHeight = (await pane.boundingBox())!.height;
+    if (portrait) {
       const create = (await page.getByRole("button", { name: "Создать событие" }).boundingBox())!;
       expect(Math.abs(create.y - monthControls.y)).toBeLessThanOrEqual(2);
-      await expectPortraitHeight();
       if (width === 712) await capture(page, testInfo, "portrait-calendar-controls.png");
+    } else {
+      expect(initialDayHeight).toBeGreaterThan(month.height);
     }
 
     await next.tap();
     await expect(heading).toContainText("1 сентября");
     await expect(page.getByTestId("planning-calendar-month-heading")).toContainText("Сентябрь");
     await expect(page.locator('[data-date="2026-09-01"]')).toHaveAttribute("aria-selected", "true");
+    if (!portrait) {
+      expect((await page.locator(".calendar-month").boundingBox())!.height).toBeLessThan(month.height);
+      expect((await pane.boundingBox())!.height).toBeCloseTo(initialDayHeight, 0);
+      if (width === 1272) await capture(page, testInfo, "landscape-calendar-independent-day.png");
+    }
     await previous.tap();
     await expect(heading).toContainText("31 августа");
     await expect(page.getByTestId("planning-calendar-month-heading")).toContainText("Август");
     await page.getByTestId("planning-calendar-expand").tap();
     await expect(grid).toBeHidden();
-    if (height > width) {
-      await expectPortraitHeight();
+    if (portrait) {
+      await expectFullDayHeight();
       await pane.scrollIntoViewIfNeeded();
       if (width === 712) await capture(page, testInfo, "portrait-calendar-full-day.png");
+    } else {
+      await expectFullDayHeight();
+      if (width === 1272) await capture(page, testInfo, "landscape-calendar-full-day.png");
     }
     await next.tap();
     await expect(heading).toContainText("1 сентября");
@@ -292,7 +342,7 @@ test("Calendar bars mode keeps the selected-day agenda compact and removes dots"
   await page.goto("/calendar?date=2026-08-12&theme=day");
   const rows = page.getByTestId("planning-calendar-event-row");
   await expect(rows).toHaveCount(3);
-  await expect(page.getByTestId("planning-calendar-event-color-dot")).toHaveCount(0);
+  await expect(page.getByTestId("planning-calendar-event-marker-dot")).toHaveCount(0);
   await expect(rows.first()).toHaveAttribute("data-marker-style", "bars");
   expect(await rows.first().evaluate((element) => getComputedStyle(element, "::before").width)).toBe("3px");
   await noHorizontalOverflow(page);

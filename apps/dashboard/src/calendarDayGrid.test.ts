@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PlanningCalendarEvent } from "@artem/contracts";
-import { CALENDAR_HOUR_HEIGHT as hour, calendarDayGrid } from "./calendarDayGrid";
+import { CALENDAR_HOUR_HEIGHT as hour, CALENDAR_MIN_EVENT_HEIGHT, calendarDayGrid } from "./calendarDayGrid";
 
 const date = "2026-11-30";
 function event(id: string, startAtUtc: string, endAtUtc: string): PlanningCalendarEvent {
@@ -30,7 +30,7 @@ describe("calendar day grid", () => {
     ]);
     expect(grid.slots).toMatchObject([
       { label: "00:00–01:30", top: 0, height: 1.5 * hour },
-      { label: "23:30–24:00", top: 23.5 * hour, height: 48, durationHeight: .5 * hour }
+      { label: "23:30–24:00", top: 23.5 * hour, height: CALENDAR_MIN_EVENT_HEIGHT, durationHeight: .5 * hour }
     ]);
   });
 
@@ -44,7 +44,7 @@ describe("calendar day grid", () => {
     ]);
     expect(grid.maxLanes).toBe(3);
     expect(grid.slots.map(({ lane, lanes }) => [lane, lanes])).toEqual([[0, 3], [1, 3], [2, 3], [0, 1]]);
-    expect(grid.slots[0].height).toBe(48);
+    expect(grid.slots[0].height).toBe(CALENDAR_MIN_EVENT_HEIGHT);
     expect(grid.slots[0].durationHeight).toBeCloseTo(hour / 6);
   });
 });
