@@ -32,6 +32,15 @@
   width: 100%;
   min-width: 0;
 }
+.planning-calendar-pagers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.calendar-day-controls { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
 .planning-calendar-month-controls {
   display: flex;
   align-items: center;
@@ -127,9 +136,10 @@
 .planning-primary-button:disabled,
 .planning-secondary-button:disabled { cursor: not-allowed; opacity: .52; }
 .planning-secondary-button { max-width: 260px; overflow-wrap: anywhere; }
-.planning-calendar-nav-button {
+.planning-secondary-button.planning-calendar-nav-button {
   display: grid;
   place-items: center;
+  flex: 0 0 48px;
   width: 48px;
   min-width: 48px;
   height: 48px;
@@ -400,19 +410,7 @@
   border-radius: var(--radius-section);
   background: var(--surface-primary);
 }
-.calendar-month {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  overflow: hidden;
-}
-.calendar-month__dates { min-width: 0; }
-.calendar-day-controls { display: flex; align-items: center; gap: 4px; }
-.calendar-day-controls > button { flex: 0 0 48px; }
-.calendar-month > .calendar-day-controls {
-  align-self: stretch;
-  padding-inline: 8px;
-  border-inline-start: 1px solid var(--border-soft);
-}
+.calendar-month { overflow: hidden; }
 .calendar-month__weekdays,
 .calendar-month__grid {
   display: grid;
@@ -671,13 +669,9 @@
   .calendar-event-row[data-marker-style="bars"] { grid-template-columns: 76px minmax(0, 1fr) minmax(max-content, auto); }
 }
 
-@media (max-width: 900px) {
-  .calendar-month-layout, .calendar-month-layout--expanded { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 760px) {
   .calendar-month-layout, .calendar-month-layout[data-rows="5"], .calendar-month-layout[data-rows="4"] { height: auto; }
   .calendar-selected-day { height: 430px; }
-}
-
-@media (max-width: 760px) {
   .calendar-editor__dates { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -699,17 +693,11 @@
   .planning-source-strip { align-items: flex-start; flex-direction: column; }
   .planning-calendar-header-controls { grid-template-columns: minmax(0, 1fr); }
   .planning-calendar-today-control { align-items: stretch; flex-wrap: wrap; }
+  .calendar-month-layout, .calendar-month-layout--expanded { grid-template-columns: minmax(0, 1fr); }
   .calendar-month-cell { min-height: 68px; padding: 7px 5px; }
 }
 
 @media (max-width: 520px) {
-  .calendar-month { grid-template-columns: minmax(0, 1fr); }
-  .calendar-month > .calendar-day-controls {
-    justify-content: flex-end;
-    padding-block: 4px;
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--border-soft);
-  }
   .planning-route-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .calendar-event-row { grid-template-columns: 76px 10px minmax(0, 1fr) minmax(max-content, auto); gap: 5px; }
   .calendar-event-row[data-marker-style="bars"] { grid-template-columns: 76px minmax(0, 1fr) minmax(max-content, auto); }

@@ -223,37 +223,49 @@ test("day grid keeps all-day events visible and opens a timed block in both orie
   }
 });
 
-test("day arrows are centered beside the dates and portrait fits more of the schedule", async ({ page }, testInfo) => {
+test("day arrows stay above full-width dates and portrait uses the entire schedule viewport", async ({ page }, testInfo) => {
   await fixture(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  for (const [width, height] of [[1280, 720], [712, 1195]]) {
+  for (const [width, height] of [[1280, 720], [712, 1195], [688, 1195]]) {
     await page.setViewportSize({ width, height });
     await page.goto("/calendar?date=2026-08-31&theme=night");
     const navigation = page.getByRole("group", { name: "Навигация по дням" });
     const previous = navigation.getByRole("button", { name: "Предыдущий день" });
     const next = navigation.getByRole("button", { name: "Следующий день" });
     await expect(navigation).toBeVisible();
-    const [dates, firstArrow, secondArrow] = await page.locator(".calendar-month").evaluate((month) =>
-      Array.from(month.querySelectorAll(".calendar-month__dates, .calendar-day-controls > button"),
-        (element) => element.getBoundingClientRect().toJSON())
-    );
-    expect(firstArrow.left).toBeGreaterThanOrEqual(dates.right);
+    const grid = page.locator(".calendar-month__grid");
+    const dates = (await grid.boundingBox())!;
+    const month = (await page.locator(".calendar-month").boundingBox())!;
+    const firstArrow = (await previous.boundingBox())!;
+    const secondArrow = (await next.boundingBox())!;
+    const monthControls = (await page.getByTestId("planning-calendar-month-controls").boundingBox())!;
+    expect(firstArrow.x).toBeGreaterThan(monthControls.x + monthControls.width);
+    expect(firstArrow.y + firstArrow.height).toBeLessThan(dates.y);
     expect(firstArrow.y).toBe(secondArrow.y);
-    const centerOffset = (firstArrow.y + firstArrow.height / 2) - (dates.y + dates.height / 2);
-    expect(Math.abs(centerOffset)).toBeLessThanOrEqual(4);
+    expect(month.width - dates.width).toBeLessThanOrEqual(2);
     expect(firstArrow.width).toBeGreaterThanOrEqual(48);
     expect(firstArrow.height).toBeGreaterThanOrEqual(48);
     await noHorizontalOverflow(page);
 
     const heading = page.getByTestId("planning-calendar-selected-day-heading");
+    const pane = page.getByTestId("planning-calendar-selected-day");
+    const expectPortraitHeight = async () => {
+      const { actual, available } = await pane.evaluate((element) => {
+        const viewport = element.closest(".v2-route-content")!;
+        const style = getComputedStyle(viewport);
+        return {
+          actual: element.getBoundingClientRect().height,
+          available: viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+        };
+      });
+      expect(available).toBeGreaterThan(height * 0.75);
+      expect(Math.abs(actual - available)).toBeLessThanOrEqual(2);
+    };
     if (height > width) {
-      const monthControls = (await page.getByTestId("planning-calendar-month-controls").boundingBox())!;
       const create = (await page.getByRole("button", { name: "Создать событие" }).boundingBox())!;
       expect(Math.abs(create.y - monthControls.y)).toBeLessThanOrEqual(2);
-      const pane = (await page.getByTestId("planning-calendar-selected-day").boundingBox())!;
-      expect(pane.y).toBeLessThan(height * 0.5);
-      expect(pane.height).toBeGreaterThan(height * 0.5);
-      await capture(page, testInfo, "portrait-calendar-controls.png");
+      await expectPortraitHeight();
+      if (width === 712) await capture(page, testInfo, "portrait-calendar-controls.png");
     }
 
     await next.tap();
@@ -264,6 +276,12 @@ test("day arrows are centered beside the dates and portrait fits more of the sch
     await expect(heading).toContainText("31 августа");
     await expect(page.getByTestId("planning-calendar-month-heading")).toContainText("Август");
     await page.getByTestId("planning-calendar-expand").tap();
+    await expect(grid).toBeHidden();
+    if (height > width) {
+      await expectPortraitHeight();
+      await pane.scrollIntoViewIfNeeded();
+      if (width === 712) await capture(page, testInfo, "portrait-calendar-full-day.png");
+    }
     await next.tap();
     await expect(heading).toContainText("1 сентября");
   }

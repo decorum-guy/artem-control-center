@@ -1076,11 +1076,12 @@ function CalendarDetailSheet({
   );
 }
 
-function CalendarMonthControls({
+function CalendarHeaderControls({
   month,
   onPrevious,
   onToday,
   onNext,
+  onNavigateDay,
   futureAction,
   onRefresh,
   refreshDisabled,
@@ -1090,6 +1091,7 @@ function CalendarMonthControls({
   onPrevious: () => void;
   onToday: () => void;
   onNext: () => void;
+  onNavigateDay: (delta: number) => void;
   futureAction?: ReactNode;
   onRefresh: () => void;
   refreshDisabled: boolean;
@@ -1100,10 +1102,18 @@ function CalendarMonthControls({
   const label = `${rawLabel.slice(0, 1).toLocaleUpperCase("ru-RU")}${rawLabel.slice(1)} ${month.year}`;
   return (
     <div className="planning-calendar-header-controls" data-testid="planning-calendar-header-controls">
-      <div className="planning-calendar-month-controls" data-testid="planning-calendar-month-controls" role="group" aria-label="Навигация по месяцам">
-        <button type="button" className="planning-secondary-button planning-calendar-nav-button" aria-label="Предыдущий месяц" onClick={onPrevious}>‹</button>
-        <strong className="planning-calendar-month-controls__label" data-testid="planning-calendar-month-heading">{label}</strong>
-        <button type="button" className="planning-secondary-button planning-calendar-nav-button" aria-label="Следующий месяц" onClick={onNext}>›</button>
+      <div className="planning-calendar-pagers">
+        <div className="planning-calendar-month-controls" data-testid="planning-calendar-month-controls" role="group" aria-label="Навигация по месяцам">
+          <button type="button" className="planning-secondary-button planning-calendar-nav-button" aria-label="Предыдущий месяц" onClick={onPrevious}>‹</button>
+          <strong className="planning-calendar-month-controls__label" data-testid="planning-calendar-month-heading">{label}</strong>
+          <button type="button" className="planning-secondary-button planning-calendar-nav-button" aria-label="Следующий месяц" onClick={onNext}>›</button>
+        </div>
+        <div className="calendar-day-controls" role="group" aria-label="Навигация по дням">
+          <button type="button" className="planning-secondary-button planning-calendar-nav-button"
+            aria-label="Предыдущий день" title="Предыдущий день" onClick={() => onNavigateDay(-1)}>‹</button>
+          <button type="button" className="planning-secondary-button planning-calendar-nav-button"
+            aria-label="Следующий день" title="Следующий день" onClick={() => onNavigateDay(1)}>›</button>
+        </div>
       </div>
       <div className="planning-calendar-today-control" data-testid="planning-calendar-today-control" role="group" aria-label="Переход к сегодняшнему дню">
         <button type="button" className="planning-secondary-button" onClick={onToday}>Сегодня</button>
@@ -1129,17 +1139,6 @@ function calendarMonthParts(monthKey: string): { year: number; month: number } {
   const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
   if (!match) throw new RangeError("Calendar month must be YYYY-MM");
   return { year: Number(match[1]), month: Number(match[2]) };
-}
-
-function CalendarDayControls({ onNavigate }: { onNavigate: (delta: number) => void }) {
-  return (
-    <div className="calendar-day-controls" role="group" aria-label="Навигация по дням">
-      <button type="button" className="planning-secondary-button planning-calendar-nav-button"
-        aria-label="Предыдущий день" onClick={() => onNavigate(-1)}>‹</button>
-      <button type="button" className="planning-secondary-button planning-calendar-nav-button"
-        aria-label="Следующий день" onClick={() => onNavigate(1)}>›</button>
-    </div>
-  );
 }
 
 const CALENDAR_REFRESH_NOTICE_DWELL_MS = 2_000;
@@ -1751,11 +1750,12 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
       onRetry={() => setRetry((value) => value + 1)}
       controls={(
         <>
-          <CalendarMonthControls
+          <CalendarHeaderControls
             month={visibleMonth}
             onPrevious={() => navigateMonth(-1)}
             onToday={selectToday}
             onNext={() => navigateMonth(1)}
+            onNavigateDay={navigateDay}
             futureAction={createAction}
             onRefresh={refreshCalendarData}
             refreshDisabled={calendarRefreshPending || routeRead.refreshing}
@@ -1794,47 +1794,43 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
         {envelope && (
           <div className={`calendar-month-layout${expandedDay ? " calendar-month-layout--expanded" : ""}`} data-testid="planning-calendar-month" data-expanded-day={expandedDay ? "true" : "false"} data-rows={monthGrid.rows}>
             <section className="calendar-month" aria-label={`Календарь ${visibleMonthKey}`} aria-hidden={expandedDay}>
-              <div className="calendar-month__dates">
-                <div className="calendar-month__weekdays" aria-hidden="true">
-                  {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((weekday) => <span key={weekday}>{weekday}</span>)}
-                </div>
-                <div className="calendar-month__grid">
-                  {monthDates.map((localDate) => {
-                    const dayEvents = calendarEventsForLocalDay(events, localDate, DEFAULT_PLANNING_TIME_ZONE);
-                    const colors = [...new Set(dayEvents.map((event) => calendarEventColor(event, sources, calendarDisplayPreferences?.overrides ?? [])))];
-                    const inMonth = localDate.startsWith(`${visibleMonthKey}-`);
-                    const dateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
-                      .format(new Date(`${localDate}T12:00:00Z`));
-                    const eventLabel = dayEvents.length === 0 ? "событий нет" : `событий: ${dayEvents.length}`;
-                    return (
-                      <button
-                        type="button"
-                        className={`calendar-month-cell${inMonth ? "" : " calendar-month-cell--outside"}`}
-                        key={localDate}
-                        data-testid="planning-calendar-month-cell"
-                        data-date={localDate}
-                        data-current={localDate === currentLocalDate(liveNow, DEFAULT_PLANNING_TIME_ZONE) ? "true" : "false"}
-                        aria-current={localDate === currentLocalDate(liveNow, DEFAULT_PLANNING_TIME_ZONE) ? "date" : undefined}
-                        aria-selected={selectedDate === localDate}
-                        aria-label={`${dateLabel}, ${eventLabel}`}
-                        onClick={() => selectDate(localDate)}
-                      >
-                        <span className="calendar-month-cell__date" aria-hidden="true">{Number(localDate.slice(-2))}</span>
-                        <span className="calendar-month-cell__indicators" aria-hidden="true">
-                          {colors.slice(0, 3).map((color) => <span className="calendar-month-cell__indicator" data-testid="planning-calendar-event-indicator" data-color={color} style={{ backgroundColor: color }} key={color} />)}
-                          {colors.length > 3 && <span className="calendar-month-cell__overflow">+{colors.length - 3}</span>}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="calendar-month__weekdays" aria-hidden="true">
+                {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((weekday) => <span key={weekday}>{weekday}</span>)}
               </div>
-              <CalendarDayControls onNavigate={navigateDay} />
+              <div className="calendar-month__grid">
+                {monthDates.map((localDate) => {
+                  const dayEvents = calendarEventsForLocalDay(events, localDate, DEFAULT_PLANNING_TIME_ZONE);
+                  const colors = [...new Set(dayEvents.map((event) => calendarEventColor(event, sources, calendarDisplayPreferences?.overrides ?? [])))];
+                  const inMonth = localDate.startsWith(`${visibleMonthKey}-`);
+                  const dateLabel = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
+                    .format(new Date(`${localDate}T12:00:00Z`));
+                  const eventLabel = dayEvents.length === 0 ? "событий нет" : `событий: ${dayEvents.length}`;
+                  return (
+                    <button
+                      type="button"
+                      className={`calendar-month-cell${inMonth ? "" : " calendar-month-cell--outside"}`}
+                      key={localDate}
+                      data-testid="planning-calendar-month-cell"
+                      data-date={localDate}
+                      data-current={localDate === currentLocalDate(liveNow, DEFAULT_PLANNING_TIME_ZONE) ? "true" : "false"}
+                      aria-current={localDate === currentLocalDate(liveNow, DEFAULT_PLANNING_TIME_ZONE) ? "date" : undefined}
+                      aria-selected={selectedDate === localDate}
+                      aria-label={`${dateLabel}, ${eventLabel}`}
+                      onClick={() => selectDate(localDate)}
+                    >
+                      <span className="calendar-month-cell__date" aria-hidden="true">{Number(localDate.slice(-2))}</span>
+                      <span className="calendar-month-cell__indicators" aria-hidden="true">
+                        {colors.slice(0, 3).map((color) => <span className="calendar-month-cell__indicator" data-testid="planning-calendar-event-indicator" data-color={color} style={{ backgroundColor: color }} key={color} />)}
+                        {colors.length > 3 && <span className="calendar-month-cell__overflow">+{colors.length - 3}</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </section>
             <section className="calendar-selected-day" data-testid="planning-calendar-selected-day" aria-labelledby="planning-calendar-selected-day-heading">
               <div className="calendar-selected-day__heading">
                 <h2 id="planning-calendar-selected-day-heading" data-testid="planning-calendar-selected-day-heading" aria-live="polite">{calendarDayLabel(selectedDate)}</h2>
-                {expandedDay && <CalendarDayControls onNavigate={navigateDay} />}
                 <button
                   type="button"
                   className="planning-secondary-button calendar-selected-day__expand"
