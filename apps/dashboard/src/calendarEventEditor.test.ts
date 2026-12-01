@@ -54,6 +54,18 @@ describe("Calendar structured editor body", () => {
     }
   );
 
+  it.each([
+    ["2026-10-25T00:30:43Z", "02:30", "2026-10-25T01:30:43Z"],
+    ["2026-10-25T01:30:43Z", "03:30", "2026-10-25T02:30:43Z"],
+  ])("keeps the original occurrence of the Berlin fold for %s", (startAtUtc, endTime, endAtUtc) => {
+    const original = { ...event, timezone: "Europe/Berlin", startAtUtc, endAtUtc: "2026-10-25T02:30:43Z" };
+    const initial = initialCalendarEventEditorState("2026-10-25", "icloud", original);
+    expect(initial).toMatchObject({ startTime: "02:30", endTime: "03:30" });
+    const updated = calendarEditorWithDuration(initial, 60, original.startAtUtc);
+    expect(updated).toMatchObject({ endDate: "2026-10-25", endTime });
+    expect(calendarEventPatchFromEditor(initial, updated, original).body).toEqual({ end_at_utc: endAtUtc });
+  });
+
   it("uses inclusive dates in the form and exclusive dates in the all-day mutation", () => {
     const allDay = { ...event, allDay: true, startAtUtc: null, endAtUtc: null, startDate: "2026-08-12", endDateExclusive: "2026-08-15" };
     const state = initialCalendarEventEditorState("2026-08-14", "local", allDay);

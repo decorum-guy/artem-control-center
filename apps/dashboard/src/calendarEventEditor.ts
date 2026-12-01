@@ -32,12 +32,16 @@ function validDate(value: string): boolean {
   try { return addCalendarDays(value, 0) === value; } catch { return false; }
 }
 
-function endAfterDuration(state: CalendarEventEditorState, minutes: number): Pick<CalendarEventEditorState, "endDate" | "endTime"> | null {
-  const start = reminderUtcFromLocal(state.startDate, state.startTime, state.timezone);
-  if (!start) return null;
-  const end = new Date(Date.parse(start) + minutes * 60_000);
-  const local = localDateTimeForUtc(end.toISOString(), state.timezone);
-  return { endDate: local.date, endTime: local.time };
+function editorStartUtc(state: CalendarEventEditorState, originalStartUtc?: string | null): string | null {
+  if (originalStartUtc) {
+    const local = localDateTimeForUtc(originalStartUtc, state.timezone);
+    if (local.date === state.startDate && local.time === state.startTime) return originalStartUtc;
+  }
+  return reminderUtcFromLocal(state.startDate, state.startTime, state.timezone);
+}
+
+function endUtcAfterDuration(startUtc: string, minutes: number): string {
+  return new Date(Date.parse(startUtc) + minutes * 60_000).toISOString().replace(/\.000Z$/, "Z");
 }
 
 export function initialCalendarEventEditorState(
@@ -63,19 +67,22 @@ export function initialCalendarEventEditorState(
 
 export function calendarEditorWithStart(
   state: CalendarEventEditorState,
-  patch: Pick<CalendarEventEditorState, "startDate"> | Pick<CalendarEventEditorState, "startTime">
+  patch: Pick<CalendarEventEditorState, "startDate"> | Pick<CalendarEventEditorState, "startTime">,
+  originalStartUtc?: string | null
 ): CalendarEventEditorState {
   const next = { ...state, ...patch };
   if (next.allDay) return { ...next, endDate: next.endDate < next.startDate ? next.startDate : next.endDate };
-  if (next.durationMinutes === null) return next;
-  const end = endAfterDuration(next, next.durationMinutes);
-  return end ? { ...next, ...end } : next;
+  return next.durationMinutes === null ? next : calendarEditorWithDuration(next, next.durationMinutes, originalStartUtc);
 }
 
-export function calendarEditorWithDuration(state: CalendarEventEditorState, minutes: number): CalendarEventEditorState {
+export function calendarEditorWithDuration(
+  state: CalendarEventEditorState, minutes: number, originalStartUtc?: string | null
+): CalendarEventEditorState {
   const next = { ...state, durationMinutes: minutes };
-  const end = endAfterDuration(next, minutes);
-  return end ? { ...next, ...end } : next;
+  const start = editorStartUtc(state, originalStartUtc);
+  if (!start) return next;
+  const end = localDateTimeForUtc(endUtcAfterDuration(start, minutes), state.timezone);
+  return { ...next, endDate: end.date, endTime: end.time };
 }
 
 export function calendarEditorFromParsedBody(state: CalendarEventEditorState, body: EventMutationBody): CalendarEventEditorState {
@@ -118,9 +125,9 @@ export function calendarEventBodyFromEditor(
     body: { ...shared, start_date: state.startDate, end_date_exclusive: addCalendarDays(state.endDate, 1), start_at_utc: null, end_at_utc: null },
     error: null
   };
-  const start = precise?.startAtUtc ?? reminderUtcFromLocal(state.startDate, state.startTime, state.timezone);
+  const start = editorStartUtc(state, precise?.startAtUtc);
   const end = start && state.durationMinutes !== null
-    ? new Date(Date.parse(start) + state.durationMinutes * 60_000).toISOString().replace(/\.000Z$/, "Z")
+    ? endUtcAfterDuration(start, state.durationMinutes)
     : precise?.endAtUtc ?? reminderUtcFromLocal(state.endDate, state.endTime, state.timezone);
   if (!start || !end) return { body: null, error: "Это время неоднозначно или недоступно в выбранном часовом поясе." };
   if (Date.parse(end) <= Date.parse(start)) return { body: null, error: "Конец должен быть позже начала." };
