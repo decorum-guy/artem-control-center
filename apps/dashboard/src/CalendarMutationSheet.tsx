@@ -52,7 +52,9 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   const titleRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const destination = destinations.find((item) => item.id === form.destinationId) ?? destinations[0];
-  const validation = mode === "edit" && destination?.providerKind === "icloud"
+  const editingProviderEvent = mode === "edit" && destination?.providerKind === "icloud";
+  const originalStartUtc = editingProviderEvent && event?.timezone === form.timezone && !event.allDay ? event.startAtUtc : null;
+  const validation = editingProviderEvent
     ? calendarEventPatchFromEditor(initialForm, form, event)
     : calendarEventBodyFromEditor(form);
   const previewSaveState = calendarEventPreviewSaveState(preview, proposalAccepted);
@@ -117,7 +119,7 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
         <span>Весь день</span><span className="calendar-editor__switch-track" aria-hidden="true"><span /></span>
       </button>
       <div className="calendar-editor__dates">
-        <DateControl label="Дата начала" value={form.startDate} onChange={(value) => setForm((current) => calendarEditorWithStart(current, { startDate: value }))} testId="calendar-editor-start-date" />
+        <DateControl label="Дата начала" value={form.startDate} onChange={(value) => setForm((current) => calendarEditorWithStart(current, { startDate: value }, originalStartUtc))} testId="calendar-editor-start-date" />
         <DateControl label={form.allDay ? "Последний день" : "Дата конца"} value={form.endDate} onChange={(value) => setForm({ ...form, endDate: value, durationMinutes: null })} testId="calendar-editor-end-date" />
       </div>
       {form.allDay ? <p className="calendar-editor__span" data-testid="calendar-editor-all-day-span">Весь день: {form.startDate === form.endDate ? readableCalendarDate(form.startDate) : `${readableCalendarDate(form.startDate)} — ${readableCalendarDate(form.endDate)}`} включительно</p> : <>
@@ -130,12 +132,12 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
           label={activeTime === "start" ? "Начало" : "Конец"}
           value={activeTime === "start" ? form.startTime : form.endTime}
           onChange={(value) => setForm((current) => activeTime === "start"
-            ? calendarEditorWithStart(current, { startTime: value })
+            ? calendarEditorWithStart(current, { startTime: value }, originalStartUtc)
             : { ...current, endTime: value, durationMinutes: null })}
         /></div>
         <div className="calendar-editor__presets" role="group" aria-label="Длительность">
           <span className="calendar-editor__field-label">Длительность</span>
-          {calendarDurationPresets.map((minutes) => <button type="button" key={minutes} aria-pressed={form.durationMinutes === minutes} onClick={() => setForm((current) => calendarEditorWithDuration(current, minutes))}>{minutes < 60 ? `${minutes} мин` : `${minutes / 60} ${minutes === 60 ? "час" : "часа"}`}</button>)}
+          {calendarDurationPresets.map((minutes) => <button type="button" key={minutes} aria-pressed={form.durationMinutes === minutes} onClick={() => setForm((current) => calendarEditorWithDuration(current, minutes, originalStartUtc))}>{minutes < 60 ? `${minutes} мин` : `${minutes / 60} ${minutes === 60 ? "час" : "часа"}`}</button>)}
         </div>
       </>}
       <label className="calendar-editor__field"><span className="calendar-editor__field-label">Место <small>необязательно</small></span><input value={form.location} maxLength={1000} onChange={(change) => setForm({ ...form, location: change.target.value })} /></label>

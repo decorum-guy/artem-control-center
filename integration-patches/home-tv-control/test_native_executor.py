@@ -46,7 +46,13 @@ class FakeTV:
     def connect(self):
         pass
 
-    def snapshot(self, action):
+    def guard_payload(self, _addresses):
+        return "fixture-guard"
+
+    def snapshot(self, action=None, payload=None):
+        if action is None:
+            return {"screen": self.screen, "wakefulness": "Awake", "vpn_connected": str(self.vpn).lower(),
+                    "happ_stopped": "false", "policy": "enabled", "adb_guard": "active", "boot_id": "test-boot"}
         self.effects.append(action)
         self.screen = action.removeprefix("screen-")
         return {"screen": self.screen, "wakefulness": "awake"}
@@ -218,6 +224,45 @@ class NativeExecutorHttpTests(unittest.TestCase):
             self.assertEqual(sum("happ://connect_without_ui" in effect for effect in self.tv.effects), 1)
         finally:
             release.set()
+
+    def test_native_vpn_survives_partial_commands_until_android_reports_disconnection(self):
+        self.executor.refresh()
+        self.assertIs(self.status()["vpn"], False)
+        earlier_poll = monotonic()
+        request_id = "a" * 32
+        self.assertEqual(self.post(action="vpn-start", request_id=request_id),
+                         (202, {"outcome": "accepted", "requestId": request_id}))
+        deadline = monotonic() + 2
+        while self.status()["nativeVpn"]["outcome"] == "running" and monotonic() < deadline:
+            sleep(.01)
+        self.assertEqual(self.status()["nativeVpn"], {"requestId": request_id, "outcome": "confirmed"})
+        self.executor.publish({"availability": "online", "vpn": False}, earlier_poll)
+        self.assertIs(self.status()["vpn"], True)
+
+        for payload in [
+            {"action": "screen-on"}, {"action": "mute-set", "muted": True},
+            {"action": "volume-percent", "percent": 50, "relative": False}, {"action": "youtube-start"},
+        ]:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.post(**payload)[0], 200)
+                self.assertIs(self.tv.vpn, True)
+                self.assertIs(self.status()["vpn"], True)
+
+        self.tv.vpn = False
+        self.executor.refresh()
+        self.assertIs(self.status()["vpn"], False)
+        self.assertEqual(sum("happ://connect_without_ui" in effect for effect in self.tv.effects), 1)
+
+    def test_screen_confirmation_does_not_extend_vpn_freshness_or_hide_new_poll(self):
+        # The monitor started a fresh read before an unrelated screen command.
+        self.executor.publish({"availability": "online", "vpn": True}, monotonic() - 20)
+        poll_started = monotonic()
+        self.assertEqual(self.post(action="screen-on")[0], 200)
+        self.assertEqual(self.status()["availability"], "online")
+        self.assertIsNone(self.status().get("vpn"))
+        self.executor.publish({"availability": "online", "vpn": False}, poll_started)
+        self.assertIs(self.status()["vpn"], False)
+        self.assertEqual(self.status()["screen"], "on")
 
     def test_native_vpn_does_not_acknowledge_unavailable_executor(self):
         self.assertEqual(self.post(action="vpn-start", request_id="a" * 32), (503, {"outcome": "offline"}))
