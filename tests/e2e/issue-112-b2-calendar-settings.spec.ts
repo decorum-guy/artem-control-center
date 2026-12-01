@@ -105,7 +105,7 @@ test.describe("Issue #112 B2.1 Calendar Settings", () => {
     await expect(page.getByTestId("settings-calendar-row").nth(0).getByTestId("settings-calendar-effective-swatch")).toHaveCSS("background-color", "rgb(161, 178, 195)");
   });
 
-  test("applies an override to the month dot and both all-day and timed accents", async ({ page }, testInfo) => {
+  test("applies an override to the month dot and keeps day markers neutral", async ({ page }, testInfo) => {
     await install(page);
     await page.goto("/settings");
     await page.getByTestId("settings-summary-calendars").click();
@@ -115,8 +115,11 @@ test.describe("Issue #112 B2.1 Calendar Settings", () => {
     await page.goto("/calendar?date=2026-08-26");
     await expect(page.getByTestId("planning-calendar-month")).toBeVisible();
     await expect(page.locator('[data-date="2026-08-26"]').getByTestId("planning-calendar-event-indicator").first()).toHaveAttribute("data-color", "#D65A4A");
-    await expect(page.getByTestId("planning-calendar-event-row").filter({ hasText: "Весь день" }).getByTestId("planning-calendar-event-color-dot")).toHaveCSS("background-color", "rgb(214, 90, 74)");
-    await expect(page.getByTestId("planning-calendar-event-row").filter({ hasText: "Встреча" }).getByTestId("planning-calendar-event-color-dot")).toHaveCSS("background-color", "rgb(214, 90, 74)");
+    const dots = page.getByTestId("planning-calendar-event-marker-dot");
+    await expect(dots).toHaveCount(2);
+    const colors = await dots.evaluateAll((items) => items.map((item) => getComputedStyle(item).backgroundColor));
+    expect(colors[0]).toBe(colors[1]);
+    expect(colors[0]).not.toBe("rgb(214, 90, 74)");
     await capture(page, testInfo, "calendar-override-accents.png");
   });
 

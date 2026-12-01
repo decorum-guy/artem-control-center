@@ -516,7 +516,7 @@ function CalendarSettingsSheet({
   }
 
   return (
-    <Sheet testId="settings-calendars-sheet" eyebrow="Расписание" title="Календари" description="Цвета действуют только внутри Control Center и не меняют источник." onClose={onClose}>
+    <Sheet testId="settings-calendars-sheet" eyebrow="Расписание" title="Календари" description="Цвета отмечают календари в сетке месяца." onClose={onClose}>
       <div className="settings-v2-sheet-content settings-calendar-settings" data-testid="settings-calendar-list">
         <section className="settings-calendar-marker-style" data-testid="settings-calendar-marker-style" aria-labelledby="settings-calendar-marker-style-title">
           <div className="settings-calendar-marker-style__copy">

@@ -2,7 +2,7 @@ import type { PlanningCalendarEvent } from "@artem/contracts";
 import { calendarDayRangeUtc, DEFAULT_PLANNING_TIME_ZONE } from "./calendarRange";
 
 export const CALENDAR_HOUR_HEIGHT = 76;
-const MIN_EVENT_HEIGHT = 48;
+export const CALENDAR_MIN_EVENT_HEIGHT = 56;
 const HOUR_MS = 60 * 60 * 1000;
 
 const timeFormat = new Intl.DateTimeFormat("ru-RU", {
@@ -39,7 +39,7 @@ export function calendarDayGrid(date: string, events: readonly PlanningCalendarE
     const top = position(from);
     const durationHeight = position(to) - top;
     return [{
-      event, top, durationHeight, height: Math.max(MIN_EVENT_HEIGHT, durationHeight),
+      event, top, durationHeight, height: Math.max(CALENDAR_MIN_EVENT_HEIGHT, durationHeight),
       label: `${timeFormat.format(from)}–${to === end ? "24:00" : timeFormat.format(to)}`
     }];
   }).sort((a, b) => a.top - b.top || b.durationHeight - a.durationHeight || a.event.id.localeCompare(b.event.id));

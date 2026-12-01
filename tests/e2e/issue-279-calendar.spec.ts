@@ -147,6 +147,7 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   const overlapRow = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Локальная встреча" });
   const ordinaryRow = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Обычная встреча" });
   await expect(overlapRow).toHaveAttribute("data-overlap", "true");
+  await expect(overlapRow).not.toContainText("Пересекается");
   const overlapGeometry = await overlapRow.boundingBox();
   const ordinaryGeometry = await ordinaryRow.boundingBox();
   const simultaneous = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Рабочая встреча" });
@@ -162,9 +163,12 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   await page.locator('[data-testid="planning-calendar-month-cell"][data-date="2026-08-14"]').tap();
   await expect(page.getByTestId("planning-calendar-event-row")).toHaveCount(4);
   await expect(page.getByTestId("planning-calendar-all-day-band")).toHaveCSS("background-color", /rgb/);
-  const dots = page.getByTestId("planning-calendar-event-color-dot");
+  const dots = page.getByTestId("planning-calendar-event-marker-dot");
   await expect(dots).toHaveCount(4);
-  expect(new Set(await dots.evaluateAll((items) => items.map((item) => item.getAttribute("data-color")))).size).toBeGreaterThanOrEqual(2);
+  expect(new Set(await dots.evaluateAll((items) => items.map((item) => getComputedStyle(item).backgroundColor))).size).toBe(1);
+  await expect(page.locator('[data-date="2026-08-14"]').getByTestId("planning-calendar-event-indicator")).toHaveCount(2);
+  const longTitle = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Очень длинное русское название" }).locator("strong");
+  expect(await longTitle.evaluate((title) => title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight))).toBeCloseTo(3, 0);
   await capture(page, testInfo, "day-multiple-calendars.png");
   data.setSourceStale(true);
   await page.getByTestId("planning-calendar-refresh").tap();
@@ -337,7 +341,7 @@ test("Calendar bars mode keeps the selected-day agenda compact and removes dots"
   await page.goto("/calendar?date=2026-08-12&theme=day");
   const rows = page.getByTestId("planning-calendar-event-row");
   await expect(rows).toHaveCount(3);
-  await expect(page.getByTestId("planning-calendar-event-color-dot")).toHaveCount(0);
+  await expect(page.getByTestId("planning-calendar-event-marker-dot")).toHaveCount(0);
   await expect(rows.first()).toHaveAttribute("data-marker-style", "bars");
   expect(await rows.first().evaluate((element) => getComputedStyle(element, "::before").width)).toBe("3px");
   await noHorizontalOverflow(page);
