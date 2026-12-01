@@ -12,7 +12,6 @@
 .skin-v3 .calendar-selected-day__heading { border-bottom: 1px solid var(--cc-divider); padding-bottom: 12px; }
 .skin-v3 .calendar-event-row__time, .skin-v3 .planning-route-row__eyebrow, .skin-v3 .calendar-detail__time,
 .skin-v3 .planning-priority, .skin-v3 .calendar-badge { font-family: var(--cc-font-mono); font-variant-numeric: tabular-nums; }
-.skin-v3 .calendar-event-row { border-inline-start: 3px solid var(--calendar-event-accent); }
 .skin-v3 .calendar-event-row[data-sync-state="stale"] { border-inline-start-style: dashed; }
 .skin-v3 :is(.planning-task-row,.planning-reminder-row) { background: linear-gradient(105deg,var(--cc-surface-2),var(--cc-surface-1)); border: 1px solid var(--cc-divider); border-radius: var(--cc-radius-control); }
 .skin-v3 .planning-route-row__main { min-width: 0; overflow-wrap: anywhere; }

@@ -207,7 +207,7 @@ test.describe("Issue #112 Calendar Slice A", () => {
     expect(methods.every((method) => method === "GET")).toBe(true);
   });
 
-  test("expanded day grows with a dense agenda and delegates vertical scrolling to the route", async ({ page }) => {
+  test("full day has its own scrollport and keeps its position when expanded", async ({ page }) => {
     const denseEvents = Array.from({ length: 12 }, (_, index) => {
       const startHour = 6 + index;
       const endHour = startHour + 1;
@@ -220,72 +220,32 @@ test.describe("Issue #112 Calendar Slice A", () => {
     await installCalendarFixture(page, denseEvents);
     await page.goto("/calendar?date=2026-08-12");
 
-    const layout = page.getByTestId("planning-calendar-month");
-    const eventList = page.locator("#planning-calendar-selected-day-events");
-    await expect(page.getByTestId("planning-calendar-event-row")).toHaveCount(denseEvents.length);
 
-    const collapsed = await eventList.evaluate((element) => ({
-      overflowY: getComputedStyle(element).overflowY,
-      scrollHeight: element.scrollHeight,
-      clientHeight: element.clientHeight
-    }));
-    expect(collapsed.overflowY).toBe("auto");
-    expect(collapsed.scrollHeight).toBeGreaterThan(collapsed.clientHeight);
+    const layout = page.getByTestId("planning-calendar-month");
+    const scrollport = page.getByRole("region", { name: /Расписание на сутки/ });
+    const grid = page.getByTestId("planning-calendar-day-grid");
+    await expect(grid.locator(".calendar-day-grid__hour")).toHaveCount(25);
+    await expect(grid.locator(".calendar-day-grid__hour").first()).toHaveText("00:00");
+    await expect(grid.locator(".calendar-day-grid__hour").last()).toHaveText("24:00");
+    await expect(grid.getByTestId("planning-calendar-event-row")).toHaveCount(denseEvents.length);
+    await expect(scrollport).toHaveCSS("overflow-y", "auto");
+    await scrollport.evaluate((element) => { element.scrollTop = 500; });
 
     const expand = page.getByTestId("planning-calendar-expand");
     await expand.click();
     await expect(layout).toHaveAttribute("data-expanded-day", "true");
     await expect(expand).toHaveText("Свернуть день");
-
-    const expanded = await page.evaluate(() => {
-      const layout = document.querySelector<HTMLElement>('[data-testid="planning-calendar-month"]');
-      const day = document.querySelector<HTMLElement>('[data-testid="planning-calendar-selected-day"]');
-      const events = document.querySelector<HTMLElement>("#planning-calendar-selected-day-events");
-      const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="planning-calendar-event-row"]')];
-      if (!layout || !day || !events || rows.length === 0) throw new Error("Expanded-day geometry is incomplete");
-      const layoutBox = layout.getBoundingClientRect();
-      const dayBox = day.getBoundingClientRect();
-      const lastBox = rows.at(-1)!.getBoundingClientRect();
-
-      // The production V2 shell scrolls .v2-route-content, while the legacy
-      // test shell can delegate the same page scroll to the document. Detect
-      // the actual outer scroll owner instead of hard-coding one shell class.
-      let ancestor: HTMLElement | null = events.parentElement;
-      let scrollOwner: HTMLElement | null = null;
-      while (ancestor) {
-        const style = getComputedStyle(ancestor);
-        const scrollableOverflow = style.overflowY === "auto" || style.overflowY === "scroll";
-        if (scrollableOverflow && ancestor.scrollHeight > ancestor.clientHeight + 1) {
-          scrollOwner = ancestor;
-          break;
-        }
-        ancestor = ancestor.parentElement;
-      }
-      const documentScrollable = document.documentElement.scrollHeight > document.documentElement.clientHeight + 1;
-      return {
-        layoutHeight: layoutBox.height,
-        dayOverflow: getComputedStyle(day).overflow,
-        eventsOverflowY: getComputedStyle(events).overflowY,
-        eventsScrollHeight: events.scrollHeight,
-        eventsClientHeight: events.clientHeight,
-        lastBottom: lastBox.bottom,
-        dayBottom: dayBox.bottom,
-        outerScrollAvailable: Boolean(scrollOwner) || documentScrollable,
-        outerScrollOwnerContainsEvents: scrollOwner ? scrollOwner.contains(events) : documentScrollable
-      };
-    });
-
-    expect(expanded.layoutHeight).toBeGreaterThan(430);
-    expect(expanded.dayOverflow).toBe("visible");
-    expect(expanded.eventsOverflowY).toBe("visible");
-    expect(expanded.eventsClientHeight).toBeGreaterThanOrEqual(expanded.eventsScrollHeight - 1);
-    expect(expanded.lastBottom).toBeLessThanOrEqual(expanded.dayBottom + 1);
-    expect(expanded.outerScrollAvailable).toBe(true);
-    expect(expanded.outerScrollOwnerContainsEvents).toBe(true);
+    await expect.poll(() => scrollport.evaluate((element) => element.scrollTop)).toBe(500);
+    await expect(scrollport).toHaveCSS("overflow-y", "auto");
+    await scrollport.focus();
+    await page.keyboard.press("End");
+    await expect.poll(() => scrollport.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThan(2);
 
     await expand.click();
     await expect(layout).toHaveAttribute("data-expanded-day", "false");
-    await expect(eventList).toHaveCSS("overflow-y", "auto");
+    await page.getByRole("button", { name: /13 августа/ }).click();
+    await expect(page.getByTestId("planning-calendar-selected-day-empty")).toHaveText("Нет событий");
+    await expect(grid.locator(".calendar-day-grid__hour")).toHaveCount(25);
   });
 
   test("centers one- and two-digit current dates inside the same thin ring", async ({ page }) => {
