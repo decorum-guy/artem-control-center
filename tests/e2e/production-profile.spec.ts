@@ -118,15 +118,17 @@ test.describe("accepted-v2 production profile", () => {
     await expect(page.getByTestId("planning-future-action-slot")).toHaveCount(0);
   });
 
-  test("starts touch-locked and unlocks through the reviewed hold gesture", async ({ page }) => {
+  test("starts unlocked on launch and reload while preserving the manual hold to lock", async ({ page }) => {
     await page.goto("/overview");
     const control = page.getByTestId("interaction-lock-control");
-    await expect(control).toHaveAttribute("aria-pressed", "true");
+    await expect(control).toHaveAttribute("aria-pressed", "false");
     await control.hover();
     await page.mouse.down();
     await expect(control.getByRole("progressbar")).toBeVisible();
     await page.waitForTimeout(1_050);
     await page.mouse.up();
+    await expect(control).toHaveAttribute("aria-pressed", "true");
+    await page.reload();
     await expect(control).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByTestId("interaction-lock-status")).toHaveCount(0);
   });

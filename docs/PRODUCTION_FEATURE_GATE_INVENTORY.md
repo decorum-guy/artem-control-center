@@ -26,7 +26,7 @@ These build flags are forced to `"true"` by
 | `VITE_PLANNING_TASK_MUTATIONS_ENABLED` | B4 task mutation controls; server capability/access policy still applies |
 | `VITE_PLANNING_CALENDAR_MUTATIONS_ENABLED` | B4 local-only calendar mutation controls; `localOnlyMutable` and server policy still apply |
 | `VITE_TOUCH_INPUT_LOCK_ENABLED` | #82 touch/keyboard interaction lock |
-| `VITE_TOUCH_INPUT_LOCK_START_LOCKED` | Reviewed kiosk start state: locked, with the existing one-second hold-to-unlock gesture |
+| `VITE_TOUCH_INPUT_LOCK_START_LOCKED` | The kiosk starts unlocked. The manual one-second hold gesture switches the touch lock. |
 
 The production profile defaults to `VITE_V3_VISUAL_SKIN=true` for the Cabin
 appearance. An explicit `VITE_V3_VISUAL_SKIN=false` at build time selects the

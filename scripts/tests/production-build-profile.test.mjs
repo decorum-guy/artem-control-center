@@ -32,7 +32,7 @@ const expectedProfile = {
   VITE_PLANNING_TASK_MUTATIONS_ENABLED: "true",
   VITE_PLANNING_CALENDAR_MUTATIONS_ENABLED: "true",
   VITE_TOUCH_INPUT_LOCK_ENABLED: "true",
-  VITE_TOUCH_INPUT_LOCK_START_LOCKED: "true"
+  VITE_TOUCH_INPUT_LOCK_START_LOCKED: "false"
 };
 
 test("the persisted capability allow-list contains exactly the current mutable IDs", () => {
