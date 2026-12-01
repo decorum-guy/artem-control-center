@@ -121,12 +121,6 @@
   .home-v2-asus-zone__grid { grid-template-columns: minmax(0, 1fr); }
   .home-authority-line { grid-template-columns: 24px minmax(0, 1fr); }
   .home-authority-line__freshness { grid-column: 2; text-align: left; }
-  .v2-shell .v2-route-content:has([data-planning-domain="calendar"]) { container-type: size; }
-  .v2-shell .planning-route-page[data-planning-domain="calendar"] > .v2-route-header[data-route-header-variant] {
-    min-height: 0;
-    margin-bottom: 4px;
-  }
-  .v2-shell .planning-route-page[data-planning-domain="calendar"] > .v2-route-header > .section-kicker { display: none; }
   .planning-calendar-header-controls {
     display: flex;
     flex-wrap: wrap;

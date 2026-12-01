@@ -223,10 +223,10 @@ test("day grid keeps all-day events visible and opens a timed block in both orie
   }
 });
 
-test("day arrows stay above full-width dates and portrait uses the entire schedule viewport", async ({ page }, testInfo) => {
+test("day arrows stay above full-width dates and the schedule fills the viewport independently of the month", async ({ page }, testInfo) => {
   await fixture(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  for (const [width, height] of [[1280, 720], [712, 1195], [688, 1195]]) {
+  for (const [width, height] of [[1280, 720], [1272, 635], [712, 1195], [688, 1195]]) {
     await page.setViewportSize({ width, height });
     await page.goto("/calendar?date=2026-08-31&theme=night");
     const navigation = page.getByRole("group", { name: "Навигация по дням" });
@@ -249,38 +249,53 @@ test("day arrows stay above full-width dates and portrait uses the entire schedu
 
     const heading = page.getByTestId("planning-calendar-selected-day-heading");
     const pane = page.getByTestId("planning-calendar-selected-day");
-    const expectPortraitHeight = async () => {
-      const { actual, available } = await pane.evaluate((element) => {
+    const portrait = height > width;
+    const expectFullDayHeight = async () => {
+      const { actual, available } = await pane.evaluate((element, portrait) => {
         const viewport = element.closest(".v2-route-content")!;
         const style = getComputedStyle(viewport);
+        const bounds = viewport.getBoundingClientRect();
+        const day = element.getBoundingClientRect();
+        const bottom = bounds.top + viewport.clientHeight - parseFloat(style.paddingBottom);
         return {
-          actual: element.getBoundingClientRect().height,
-          available: viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+          actual: day.height,
+          available: bottom - (portrait ? bounds.top + parseFloat(style.paddingTop) : day.top)
         };
-      });
-      expect(available).toBeGreaterThan(height * 0.75);
+      }, portrait);
+      expect(available).toBeGreaterThan(height * (portrait ? 0.75 : 0.65));
       expect(Math.abs(actual - available)).toBeLessThanOrEqual(2);
     };
-    if (height > width) {
+    await expectFullDayHeight();
+    const initialDayHeight = (await pane.boundingBox())!.height;
+    if (portrait) {
       const create = (await page.getByRole("button", { name: "Создать событие" }).boundingBox())!;
       expect(Math.abs(create.y - monthControls.y)).toBeLessThanOrEqual(2);
-      await expectPortraitHeight();
       if (width === 712) await capture(page, testInfo, "portrait-calendar-controls.png");
+    } else {
+      expect(initialDayHeight).toBeGreaterThan(month.height);
     }
 
     await next.tap();
     await expect(heading).toContainText("1 сентября");
     await expect(page.getByTestId("planning-calendar-month-heading")).toContainText("Сентябрь");
     await expect(page.locator('[data-date="2026-09-01"]')).toHaveAttribute("aria-selected", "true");
+    if (!portrait) {
+      expect((await page.locator(".calendar-month").boundingBox())!.height).toBeLessThan(month.height);
+      expect((await pane.boundingBox())!.height).toBeCloseTo(initialDayHeight, 0);
+      if (width === 1272) await capture(page, testInfo, "landscape-calendar-independent-day.png");
+    }
     await previous.tap();
     await expect(heading).toContainText("31 августа");
     await expect(page.getByTestId("planning-calendar-month-heading")).toContainText("Август");
     await page.getByTestId("planning-calendar-expand").tap();
     await expect(grid).toBeHidden();
-    if (height > width) {
-      await expectPortraitHeight();
+    if (portrait) {
+      await expectFullDayHeight();
       await pane.scrollIntoViewIfNeeded();
       if (width === 712) await capture(page, testInfo, "portrait-calendar-full-day.png");
+    } else {
+      await expectFullDayHeight();
+      if (width === 1272) await capture(page, testInfo, "landscape-calendar-full-day.png");
     }
     await next.tap();
     await expect(heading).toContainText("1 сентября");
