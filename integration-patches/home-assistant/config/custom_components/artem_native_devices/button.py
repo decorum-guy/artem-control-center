@@ -1,8 +1,9 @@
-"""Launch-only Home Assistant entities with blocking executor acknowledgement."""
+"""Launch-only devices with state drawn from verified executor observations."""
 
 from homeassistant.components.button import ButtonEntity
 
 from . import DOMAIN, execute_native
+from .native_gateway import ASYNC_ACTIONS
 
 BUTTONS = (
     ("artem_tv_youtube", "YouTube на телевизоре", "youtube-start"),
@@ -31,7 +32,18 @@ class NativeButton(ButtonEntity):
 
     @property
     def available(self):
-        return self.gateway.available(self.action)
+        return self.gateway.available(self.action) and (
+            self.action not in ASYNC_ACTIONS or self.gateway.confirmed_state(self.action) is not None
+        )
+
+    @property
+    def extra_state_attributes(self):
+        if self.action in ASYNC_ACTIONS:
+            return {
+                "confirmed_on": self.gateway.confirmed_state(self.action),
+                "execution_outcome": self.gateway.outcomes.get(self.action),
+            }
+        return None
 
     async def async_press(self):
         await execute_native(self.gateway, self.action)

@@ -11,6 +11,9 @@ COMMAND_EVENT = "artem_panel_native_command"
 RESULT_EVENT = "artem_panel_native_result"
 STATE_EVENT = "artem_panel_native_state"
 TIMEOUT = 4.0
+ACCEPT_TIMEOUT = 1.65
+ASYNC_ACTIONS = {"vpn-connect", "asus-wake"}
+COMPLETION_TIMEOUT = 330
 FRESH_SECONDS = 20
 
 
@@ -19,10 +22,12 @@ class NativeDeviceError(Exception):
 
 
 class NativeGateway:
-    def __init__(self, fire, *, timeout=TIMEOUT):
+    def __init__(self, fire, *, timeout=TIMEOUT, accept_timeout=ACCEPT_TIMEOUT):
         self.fire = fire
         self.timeout = timeout
+        self.accept_timeout = accept_timeout
         self.pending = {}
+        self.outcomes = {}
         self.listeners = set()
         self.snapshot = {}
         self.expiry = None
@@ -57,6 +62,7 @@ class NativeGateway:
             "vpn_available": data.get("vpn_available") is True,
             "vpn_connected": data["vpn_connected"] if type(data.get("vpn_connected")) is bool else None,
             "asus_available": data.get("asus_available") is True,
+            "asus_ready": data["asus_ready"] if type(data.get("asus_ready")) is bool else None,
         }
         if self.expiry is not None:
             self.expiry.cancel()
@@ -71,11 +77,44 @@ class NativeGateway:
         request_id = data.get("request_id")
         if not isinstance(request_id, str):
             return
-        for active_id, future in self.pending.values():
-            if request_id == active_id and not future.done():
-                outcome = data.get("outcome")
-                future.set_result(outcome if outcome in ("confirmed", "blocked", "busy", "offline") else "unconfirmed")
+        for group, (active_id, action, future, expiry) in tuple(self.pending.items()):
+            if request_id != active_id:
+                continue
+            outcome = data.get("outcome")
+            if outcome == "accepted":
+                if expiry is not None:
+                    self.outcomes[action] = "running"
+                    self._notify()
+                    if not future.done():
+                        future.set_result("accepted")
                 return
+            self._forget(group, request_id)
+            outcome = outcome if outcome in ("confirmed", "blocked", "busy", "offline") else "unconfirmed"
+            if expiry is not None:
+                self.outcomes[action] = outcome
+                self._notify()
+            if not future.done():
+                future.set_result(outcome)
+            return
+
+    def _forget(self, group, request_id):
+        entry = self.pending.get(group)
+        if entry is not None and entry[0] == request_id:
+            _, _, _, expiry = self.pending.pop(group)
+            if expiry is not None:
+                expiry.cancel()
+
+    def _expire_pending(self, group, request_id):
+        entry = self.pending.get(group)
+        if entry is not None and entry[0] == request_id:
+            _, action, _, _ = entry
+            self._forget(group, request_id)
+            self.outcomes[action] = "unconfirmed"
+            self._notify()
+
+    def confirmed_state(self, action):
+        key = {"vpn-connect": "vpn_connected", "asus-wake": "asus_ready"}.get(action)
+        return self.snapshot.get(key)
 
     def available(self, action):
         state = self.snapshot
@@ -100,22 +139,29 @@ class NativeGateway:
         if group in self.pending:
             raise NativeDeviceError("busy")
         request_id = uuid.uuid4().hex
-        future = asyncio.get_running_loop().create_future()
-        self.pending[group] = request_id, future
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        deferred = action in ASYNC_ACTIONS
+        expiry = loop.call_later(COMPLETION_TIMEOUT, self._expire_pending, group, request_id) if deferred else None
+        self.pending[group] = request_id, action, future, expiry
         try:
             self.fire({"request_id": request_id, "action": action, **params})
-            outcome = await asyncio.wait_for(future, self.timeout)
-            if outcome != "confirmed":
+            outcome = await asyncio.wait_for(future, self.accept_timeout if deferred else self.timeout)
+            if outcome != "confirmed" and not (deferred and outcome == "accepted"):
                 raise NativeDeviceError(outcome)
         except TimeoutError as exc:
             raise NativeDeviceError("unconfirmed") from exc
         finally:
-            self.pending.pop(group, None)
+            # After an acknowledgement or timeout, an async job can still be active.
+            # Only a correlated terminal result or expiry releases its reservation.
+            if not deferred:
+                self._forget(group, request_id)
 
     def close(self):
         if self.expiry is not None:
             self.expiry.cancel()
-        for _, future in self.pending.values():
+        for group, (request_id, _, future, _) in tuple(self.pending.items()):
+            self._forget(group, request_id)
             if not future.done():
                 future.set_result("unconfirmed")
         self.expire()

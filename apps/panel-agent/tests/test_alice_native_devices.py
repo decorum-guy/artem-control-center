@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from panel_agent.alice_native_devices import (
-    COMMAND_EVENT, RESULT_EVENT, AliceNativeDevices, parse_command, tv_state,
+    COMMAND_EVENT, RESULT_EVENT, STATE_EVENT, AliceNativeDevices, parse_command, tv_state,
 )
 
 NOW = datetime(2026, 11, 30, tzinfo=timezone.utc)
@@ -62,8 +62,11 @@ class Executor:
         self.response = (200, {"outcome": "confirmed", "audio": {"muted": True}})
         self.release = Event()
         self.release.set()
+        self.status = {"availability": "online", "controls": {"nativeHome": True, "connectHapp": True}, "vpn": False}
 
-    def invoke(self, command):
+    def invoke(self, command=None):
+        if command is None:
+            return 200, self.status
         self.calls.append(command.model_dump(exclude_none=True))
         assert self.release.wait(1)
         return self.response
@@ -73,10 +76,7 @@ class Rog:
     def __init__(self):
         self.starts = []
         self.terminal = SimpleNamespace(status="verifying", result={"packetsSent": 1})
-        self.device = SimpleNamespace(status="offline", refresh=self.refresh, configured=True)
-
-    async def refresh(self):
-        return True
+        self.device = SimpleNamespace(status="offline", observed_health=lambda **_: False, configured=True)
 
     def gate_enabled(self, action):
         return True
@@ -84,7 +84,8 @@ class Rog:
     def availability(self, action):
         return {"allowed": True}
 
-    async def start(self, request):
+    async def start(self, request, *, verify_wake_state):
+        assert verify_wake_state
         self.starts.append(request.actionId)
         return SimpleNamespace(correlationId="fixture-wake")
 
@@ -95,6 +96,7 @@ class Rog:
 class Harness:
     def __init__(self):
         self.reports = []
+        self.states = []
         self.enabled = True
         self.tv, self.rog = Executor(), Rog()
         self.access = SimpleNamespace(
@@ -107,7 +109,10 @@ class Harness:
         )
 
     async def publish(self, kind, payload):
-        self.reports.append((kind, payload["outcome"]))
+        if kind == STATE_EVENT:
+            self.states.append(payload)
+        else:
+            self.reports.append((kind, payload["outcome"]))
 
 
 def test_only_one_tv_write_for_duplicate_and_busy_requests():
@@ -132,8 +137,6 @@ def test_only_one_tv_write_for_duplicate_and_busy_requests():
     ("screen-off", {}, (200, {"outcome": "confirmed", "screen": "on"}), "unconfirmed"),
     ("volume-percent", {"percent": 70, "relative": False}, (200, {"outcome": "confirmed", "audio": {"volume": 33}}), "confirmed"),
     ("volume-percent", {"percent": -3, "relative": True}, (503, {"outcome": "offline"}), "offline"),
-    ("vpn-connect", {}, (200, {"outcome": "app-open"}), "unconfirmed"),
-    ("vpn-connect", {}, (200, {"outcome": "vpn-already-connected"}), "confirmed"),
     ("youtube-start", {}, (200, {"outcome": "app-open"}), "confirmed"),
     ("mute-set", {"muted": False}, (200, {"outcome": "confirmed", "audio": {"muted": True}}), "unconfirmed"),
 ])
@@ -155,21 +158,56 @@ def test_tv_result_has_action_specific_confirmation(action, params, response, ex
     asyncio.run(check())
 
 
-def test_asus_reports_health_not_delivery_and_online_is_idempotent():
+
+@pytest.mark.parametrize("final", ["confirmed", "unconfirmed"])
+def test_vpn_receipt_precedes_independent_state(final):
+    async def check():
+        h = Harness()
+        key = "a" * 32
+        h.tv.response = (202, {"outcome": "accepted", "requestId": key})
+        h.tv.status["nativeVpn"] = {"requestId": key, "outcome": "running"}
+        h.bridge.handle(event("vpn-connect"))
+        async with asyncio.timeout(1):
+            while not h.reports:
+                await asyncio.sleep(.01)
+        assert h.reports == [(RESULT_EVENT, "accepted")]
+        assert h.states == []
+        h.bridge.handle(event("vpn-connect", "b"))
+        await h.bridge._jobs["busy-tv"]
+        h.tv.status.update(vpn=final == "confirmed", nativeVpn={"requestId": key, "outcome": final})
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, "accepted"), (RESULT_EVENT, "busy"), (RESULT_EVENT, final)]
+        assert h.tv.calls == [{"action": "vpn-start", "request_id": key}]
+        assert h.states[-1]["vpn_connected"] is (final == "confirmed")
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+
+def test_unavailable_tv_executor_cannot_acknowledge():
+    async def check():
+        h = Harness()
+        h.tv.response = (503, {"outcome": "offline"})
+        h.bridge.handle(event("vpn-connect"))
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, "offline")]
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+def test_asus_acknowledgement_precedes_verified_health():
     async def check():
         h = Harness()
         h.bridge.handle(event("asus-wake"))
         await asyncio.sleep(0)
         assert h.rog.starts == ["system.rog_g703.wake"]
-        assert h.reports == []  # WOL sent; health has not returned.
+        assert h.reports == [(RESULT_EVENT, "accepted")]
+        assert h.states == []
         h.rog.terminal = SimpleNamespace(status="online", result={"onlineConfirmed": True})
+        h.rog.device.observed_health = lambda **_: True
         await h.bridge._jobs["asus"]
-        assert h.reports == [(RESULT_EVENT, "confirmed")]
-        h.rog.device.status = "online"
-        h.bridge.handle(event("asus-wake", "b"))
-        await h.bridge._jobs["asus"]
-        assert len(h.rog.starts) == 1
-        assert h.reports == [(RESULT_EVENT, "confirmed")] * 2
+        assert h.reports == [(RESULT_EVENT, "accepted"), (RESULT_EVENT, "confirmed")]
+        assert h.states[-1]["asus_ready"] is True
         await h.bridge.close()
 
     asyncio.run(check())
@@ -183,7 +221,7 @@ def test_ha_gateway_timeout_ignores_late_result_and_requires_correlated_confirma
 
     async def check():
         requests = []
-        gateway = module.NativeGateway(requests.append, timeout=0.02)
+        gateway = module.NativeGateway(requests.append, accept_timeout=0.02)
         gateway.state({
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "tv_online": True, "tv_writable": True, "vpn_available": True,
@@ -191,13 +229,18 @@ def test_ha_gateway_timeout_ignores_late_result_and_requires_correlated_confirma
         with pytest.raises(module.NativeDeviceError, match="unconfirmed"):
             await gateway.execute("vpn-connect")
         assert len(requests) == 1
+        with pytest.raises(module.NativeDeviceError, match="busy"):
+            await gateway.execute("vpn-connect")
         gateway.result({"request_id": requests[0]["request_id"], "outcome": "confirmed"})
         next_command = asyncio.create_task(gateway.execute("vpn-connect"))
         await asyncio.sleep(0)
         gateway.result({"request_id": requests[0]["request_id"], "outcome": "confirmed"})
         assert not next_command.done()
-        gateway.result({"request_id": requests[1]["request_id"], "outcome": "confirmed"})
+        gateway.result({"request_id": requests[1]["request_id"], "outcome": "accepted"})
         await next_command
+        with pytest.raises(module.NativeDeviceError, match="busy"):
+            await gateway.execute("vpn-connect")
+        gateway.result({"request_id": requests[1]["request_id"], "outcome": "confirmed"})
         gateway.expire()
         with pytest.raises(module.NativeDeviceError, match="offline"):
             await gateway.execute("vpn-connect")

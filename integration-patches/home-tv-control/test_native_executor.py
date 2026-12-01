@@ -3,7 +3,8 @@
 import importlib.util
 import json
 from queue import Queue
-from threading import Thread
+from threading import Event, Thread
+from time import monotonic, sleep
 import sys
 import unittest
 from types import ModuleType
@@ -119,6 +120,7 @@ class NativeExecutorHttpTests(unittest.TestCase):
     def setUp(self):
         self.tv = FakeTV()
         executor = EXECUTOR.Executor(self.tv, {"adb_allowlist": []})
+        self.executor = executor
         executor.monitor = executor.restore_monitor = lambda: None
         server_type = EXECUTOR.ThreadingHTTPServer
         ready = Queue()
@@ -144,6 +146,9 @@ class NativeExecutorHttpTests(unittest.TestCase):
         request = Request(url, json.dumps(payload).encode(), {
             "Authorization": "Bearer " + self.token, "Content-Type": "application/json",
         })
+        return self.request(request)
+
+    def request(self, request):
         try:
             response = urlopen(request, timeout=3)
         except HTTPError as error:
@@ -176,6 +181,46 @@ class NativeExecutorHttpTests(unittest.TestCase):
         ]:
             with self.subTest(payload=payload):
                 self.assertEqual(self.post(**payload), (400, {"outcome": "invalid"}))
+        self.assertEqual(self.tv.effects, [])
+
+
+    def status(self):
+        return self.request(Request(f"http://127.0.0.1:{self.server.server_port}/v1/tv/status",
+                                    headers={"Authorization": "Bearer " + self.token}))[1]
+
+    def test_native_vpn_http_reserves_executor_before_returning_and_reports_late(self):
+        self.executor.publish({"availability": "online", "vpn": False}, monotonic())
+        release = Event()
+        connect_happ = self.executor.connect_happ
+
+        def delayed_connect():
+            assert release.wait(5)
+            return connect_happ()
+
+        self.executor.connect_happ = delayed_connect
+        try:
+            request_id = "a" * 32
+            started = monotonic()
+            self.assertEqual(self.post(action="vpn-start", request_id=request_id),
+                             (202, {"outcome": "accepted", "requestId": request_id}))
+            self.assertLess(monotonic() - started, 1)
+            self.assertFalse(self.status()["vpn"])
+            self.assertEqual(self.status()["nativeVpn"]["outcome"], "running")
+            self.assertEqual(self.post(action="vpn-start", request_id="b" * 32), (409, {"outcome": "busy"}))
+            self.assertEqual(self.post(action="screen-on"), (409, {"outcome": "busy"}))
+            release.set()
+            deadline = monotonic() + 2
+            while self.status()["nativeVpn"]["outcome"] == "running" and monotonic() < deadline:
+                sleep(.01)
+            self.assertEqual(self.status()["nativeVpn"], {"requestId": request_id, "outcome": "confirmed"})
+            self.assertTrue(self.status()["vpn"])
+            self.assertEqual(self.post(action="vpn-start", request_id=request_id), (409, {"outcome": "busy"}))
+            self.assertEqual(sum("happ://connect_without_ui" in effect for effect in self.tv.effects), 1)
+        finally:
+            release.set()
+
+    def test_native_vpn_does_not_acknowledge_unavailable_executor(self):
+        self.assertEqual(self.post(action="vpn-start", request_id="a" * 32), (503, {"outcome": "offline"}))
         self.assertEqual(self.tv.effects, [])
 
 

@@ -21,7 +21,7 @@ COMMAND_EVENT = "artem_panel_native_command"
 RESULT_EVENT = "artem_panel_native_result"
 STATE_EVENT = "artem_panel_native_state"
 ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "youtube-start", "vpn-connect", "asus-wake"}
-OUTCOMES = {"confirmed", "blocked", "busy", "offline", "unconfirmed"}
+DEFERRED_ACTIONS = {"vpn-connect", "asus-wake"}
 ID = re.compile(r"[0-9a-f]{32}\Z")
 LOGGER = logging.getLogger(__name__)
 
@@ -127,8 +127,6 @@ class AliceNativeDevices:
             matched = outcome == "confirmed" and data.get("screen") == command.action.removeprefix("screen-")
         elif command.action == "youtube-start":
             matched = outcome == "app-open"
-        elif command.action == "vpn-connect":
-            matched = outcome in ("vpn-connected", "vpn-already-connected")
         elif command.action == "mute-set":
             matched = outcome == "confirmed" and (data.get("audio") or {}).get("muted") is command.muted
         else:
@@ -137,20 +135,40 @@ class AliceNativeDevices:
             matched = outcome == "confirmed" and type((data.get("audio") or {}).get("volume")) is int
         return "confirmed" if matched else "unconfirmed"
 
-    async def _wake_asus(self) -> str:
-        if self._closed or not self.enabled() or not self.subscribed() or not self.access.authorize(
-            ROG_G703_WAKE_ACTION, gate_enabled=self.rog.gate_enabled(ROG_G703_WAKE_ACTION),
-        ).allowed:
+    async def _accepted(self, request_id: str, action: str) -> None:
+        capability = ROG_G703_WAKE_ACTION if action == "asus-wake" else TV_CAPABILITY
+        self.access.audit_capability(capability, result=f"alice-native:{action}:accepted", correlation_id=request_id)
+        await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": "accepted"})
+
+    async def _start_vpn(self, request_id: str, fired: datetime) -> str:
+        if not self._tv_allowed():
             return "blocked"
-        if self.rog.device.status == "online":
-            return "confirmed" if await self.rog.device.refresh() else "unconfirmed"
-        availability = self.rog.availability(ROG_G703_WAKE_ACTION)
-        if not availability.get("allowed"):
-            return "busy" if availability.get("availability") == "busy" else "blocked"
+        if (self.clock() - fired).total_seconds() >= 4:
+            return "unconfirmed"
+        command = NativeTVCommand(action="vpn-start", request_id=request_id)
+        code, result = await asyncio.to_thread(self.tv.invoke, command)
+        if code != 202 or result.get("outcome") != "accepted" or result.get("requestId") != request_id:
+            return result["outcome"] if result.get("outcome") in {"busy", "offline"} else "unconfirmed"
+        await self._accepted(request_id, "vpn-connect")
+        deadline = asyncio.get_running_loop().time() + 40
+        while not self._closed and asyncio.get_running_loop().time() < deadline:
+            code, status = await asyncio.to_thread(self.tv.invoke)
+            receipt = status.get("nativeVpn") if code == 200 else None
+            if isinstance(receipt, dict) and receipt.get("requestId") == request_id:
+                outcome = receipt.get("outcome")
+                if outcome in {"confirmed", "offline", "unconfirmed"}:
+                    return outcome
+            await asyncio.sleep(0.25)
+        return "unconfirmed"
+
+    async def _wake_asus(self, request_id: str) -> str:
+        if self._closed or not self.enabled() or not self.subscribed():
+            return "blocked"
         try:
-            run = await self.rog.start(RogG703ActionRequest(actionId=ROG_G703_WAKE_ACTION))
-        except HTTPException:
-            return "blocked"
+            run = await self.rog.start(RogG703ActionRequest(actionId=ROG_G703_WAKE_ACTION), verify_wake_state=True)
+        except HTTPException as error:
+            return {"busy": "busy", "integration_unavailable": "offline"}.get(error.detail, "blocked")
+        await self._accepted(request_id, "asus-wake")
         while not self._closed:
             result = self.rog.get(run.correlationId)
             if result.status == "online":
@@ -165,9 +183,12 @@ class AliceNativeDevices:
     ) -> None:
         outcome = "busy" if busy else "unconfirmed"
         try:
-            if not busy and (self.clock() - fired).total_seconds() < 4:
+            max_age = 1.5 if action in DEFERRED_ACTIONS else 4
+            if not busy and (self.clock() - fired).total_seconds() < max_age:
                 if command is None:
-                    outcome = await self._wake_asus()
+                    outcome = await self._wake_asus(request_id)
+                elif action == "vpn-connect":
+                    outcome = await self._start_vpn(request_id, fired)
                 else:
                     outcome = await asyncio.to_thread(self._execute_tv, command, fired)
             capability = ROG_G703_WAKE_ACTION if command is None else TV_CAPABILITY
@@ -176,6 +197,8 @@ class AliceNativeDevices:
             LOGGER.warning("Native Alice device command failed", exc_info=False)
         LOGGER.info("Native Alice route %s %s", action, outcome)
         await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": outcome})
+        if action in DEFERRED_ACTIONS and not busy and not self._closed:
+            await self._publish_state()
 
     async def _publish(self, kind: str, payload: dict[str, Any]) -> None:
         try:
@@ -183,21 +206,27 @@ class AliceNativeDevices:
         except Exception:
             LOGGER.warning("Native Alice device report unavailable")
 
+    async def _publish_state(self) -> None:
+        if not self.subscribed():
+            return
+        observed_at = self.clock()
+        try:
+            code, status = await asyncio.to_thread(self.tv.invoke)
+            state = tv_state(status if code == 200 else {})
+            await self._publish(STATE_EVENT, {
+                **state, "observed_at": observed_at.isoformat(),
+                "tv_writable": self._tv_allowed(),
+                "asus_available": self.enabled() and self.rog.device.configured and self.access.authorize(
+                    ROG_G703_WAKE_ACTION, gate_enabled=self.rog.gate_enabled(ROG_G703_WAKE_ACTION),
+                ).allowed,
+                "asus_ready": self.rog.device.observed_health(max_age_seconds=20),
+            })
+        except Exception:
+            LOGGER.warning("Native Alice device state unavailable")
+
     async def _monitor_state(self) -> None:
         while not self._closed:
-            try:
-                if self.subscribed():
-                    code, status = await asyncio.to_thread(self.tv.invoke)
-                    state = tv_state(status if code == 200 else {})
-                    await self._publish(STATE_EVENT, {
-                        **state, "observed_at": self.clock().isoformat(),
-                        "tv_writable": self._tv_allowed(),
-                        "asus_available": self.enabled() and self.rog.device.configured and self.access.authorize(
-                            ROG_G703_WAKE_ACTION, gate_enabled=self.rog.gate_enabled(ROG_G703_WAKE_ACTION),
-                        ).allowed,
-                    })
-            except Exception:
-                LOGGER.warning("Native Alice device state unavailable")
+            await self._publish_state()
             await asyncio.sleep(8)
 
     async def close(self) -> None:

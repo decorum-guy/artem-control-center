@@ -36,7 +36,23 @@ yandex_smart_home:
       turn_off: false
     button.artem_tv_vpn:
       name: VPN телевизора
+      state_template: >-
+        {% set observed = state_attr('button.artem_tv_vpn', 'confirmed_on') %}
+        {{ 'unavailable' if is_state('button.artem_tv_vpn', 'unavailable') or observed is not boolean
+            else ('on' if observed else 'off') }}
+      turn_on:
+        action: button.press
+        target:
+          entity_id: button.artem_tv_vpn
       turn_off: false
     button.artem_asus_wake:
       name: ASUS
+      state_template: >-
+        {% set observed = state_attr('button.artem_asus_wake', 'confirmed_on') %}
+        {{ 'unavailable' if is_state('button.artem_asus_wake', 'unavailable') or observed is not boolean
+            else ('on' if observed else 'off') }}
+      turn_on:
+        action: button.press
+        target:
+          entity_id: button.artem_asus_wake
       turn_off: false

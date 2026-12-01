@@ -574,6 +574,34 @@ def test_selected_ssh_health_false_false_true_confirms_wake_and_exposes_online_a
     asyncio.run(scenario())
 
 
+
+@pytest.mark.parametrize(("fresh_online", "expected_packets"), [(False, 3), (True, 0)])
+def test_native_wake_rechecks_an_online_cache_before_deciding_to_send_wol(tmp_path, fresh_online, expected_packets):
+    async def scenario():
+        settings = ssh_settings(tmp_path)
+        backend = FakeCompanion([True, fresh_online, True])
+        device = RogG703Device(settings, companion=backend)
+        assert await device.refresh()
+        access = AccessPolicyStore(tmp_path / "policy.json")
+        access.set_profile("standard")
+        pulses = []
+
+        def send():
+            pulses.append(3)
+            return 3
+
+        executor = RogG703ActionExecutor(settings, access, device=device, wol_sender=send)
+        started = await executor.start(RogG703ActionRequest(actionId=ROG_G703_WAKE_ACTION), verify_wake_state=True)
+        assert started.status == "requested"
+        assert not pulses
+        finished = await wait_terminal(executor, started.correlationId)
+        assert finished.result == {"packetsSent": expected_packets, "onlineConfirmed": True}
+        assert sum(pulses) == expected_packets
+        assert device.observed_health(max_age_seconds=20) is True
+
+    asyncio.run(scenario())
+
+
 def test_regular_selected_backend_poll_recovers_after_wake_timeout(tmp_path) -> None:
     async def scenario() -> None:
         settings = ssh_settings(tmp_path)
