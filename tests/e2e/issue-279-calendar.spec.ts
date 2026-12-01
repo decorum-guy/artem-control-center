@@ -132,6 +132,7 @@ test.beforeEach(async ({ page }) => { await page.clock.install({ time: "2026-08-
 
 test("Calendar day/night visual review keeps the complete six-week month and agenda in 720px", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const data = await fixture(page);
   expect(page.viewportSize()).toEqual({ width: 1280, height: 720 });
   await page.goto("/calendar?date=2026-08-12&theme=day");
