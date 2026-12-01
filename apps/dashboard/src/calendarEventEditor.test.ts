@@ -43,6 +43,17 @@ describe("Calendar structured editor body", () => {
       .toEqual({ end_at_utc: "2026-08-12T17:00:00Z", location: null });
   });
 
+  it.each(["2026-08-12T16:45:53Z", "2026-08-12T16:30:18Z"])(
+    "sets an exact hour from the original start when the original end is %s",
+    (endAtUtc) => {
+      const original = { ...event, startAtUtc: "2026-08-12T15:30:43Z", endAtUtc };
+      const initial = initialCalendarEventEditorState("2026-08-12", "icloud", original);
+      const patch = calendarEventPatchFromEditor(initial, calendarEditorWithDuration(initial, 60), original);
+      expect(patch.body).toEqual({ end_at_utc: "2026-08-12T16:30:43Z" });
+      expect((Date.parse(patch.body!.end_at_utc!) - Date.parse(original.startAtUtc)) / 1000).toBe(3600);
+    }
+  );
+
   it("uses inclusive dates in the form and exclusive dates in the all-day mutation", () => {
     const allDay = { ...event, allDay: true, startAtUtc: null, endAtUtc: null, startDate: "2026-08-12", endDateExclusive: "2026-08-15" };
     const state = initialCalendarEventEditorState("2026-08-14", "local", allDay);

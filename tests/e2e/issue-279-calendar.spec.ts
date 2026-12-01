@@ -129,7 +129,12 @@ async function noHorizontalOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 }
 
-test.beforeEach(async ({ page }) => { await page.clock.install({ time: "2026-08-12T09:00:00Z" }); });
+test.beforeEach(async ({ page, request }) => {
+  await expect.poll(async () => (await request.get("/health/ready")).ok()).toBe(true);
+  await page.clock.install({ time: "2026-08-12T09:00:00Z" });
+});
+// Fixture requests can still be in flight when a fast scenario closes the page.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
 
 test("Calendar day/night visual review keeps the complete six-week month and agenda in 720px", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
@@ -501,9 +506,11 @@ test("Editing an iCloud title sends only the changed field and the Planning vers
   });
   await page.route(`**/api/v1/planning/provider-events/${external.id}`, async (route) => {
     const request = route.request();
-    const body = request.postDataJSON() as { title: string };
+    const body = request.postDataJSON() as { title?: string; end_at_utc?: string };
     data.requests.push({ method: request.method(), id: external.id, body, ifMatch: request.headers()["if-match"] });
-    Object.assign(external, { version: 8, title: body.title });
+    if (body.title) external.title = body.title;
+    if (body.end_at_utc) external.endAtUtc = body.end_at_utc;
+    external.version += 1;
     await route.fulfill({ json: {
       schemaVersion: "planning.panel.v1", kind: "object", domain: "calendar_event", object: external,
       sourceStatus: "current", lastSyncedAt: "2026-08-12T09:00:00Z", staleAfter: "2026-08-12T09:05:00Z"
@@ -520,4 +527,15 @@ test("Editing an iCloud title sends only the changed field and the Planning vers
   expect(data.requests).toEqual([
     { method: "PATCH", id: external.id, body: { title: "Уточнённая встреча" }, ifMatch: "7" }
   ]);
+
+  await detail.getByRole("button", { name: "Изменить" }).tap();
+  const editor = page.getByTestId("planning-calendar-mutation");
+  await editor.getByRole("button", { name: "1 час", exact: true }).tap();
+  await editor.getByRole("button", { name: "Сохранить" }).tap();
+  await expect(editor).toHaveCount(0);
+  expect(data.requests.at(-1)).toEqual({
+    method: "PATCH", id: external.id, body: { end_at_utc: "2026-08-12T11:30:43Z" }, ifMatch: "8"
+  });
+  expect(external.startAtUtc).toBe("2026-08-12T10:30:43Z");
+  expect(Date.parse(external.endAtUtc!) - Date.parse(external.startAtUtc)).toBe(3_600_000);
 });

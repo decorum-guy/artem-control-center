@@ -99,7 +99,11 @@ export function calendarEditorFromParsedBody(state: CalendarEventEditorState, bo
   };
 }
 
-export function calendarEventBodyFromEditor(state: CalendarEventEditorState): { body: EventMutationBody | null; error: string | null } {
+type EventTiming = Pick<PlanningCalendarEvent, "startAtUtc" | "endAtUtc">;
+
+export function calendarEventBodyFromEditor(
+  state: CalendarEventEditorState, precise?: Partial<EventTiming>
+): { body: EventMutationBody | null; error: string | null } {
   const title = state.title.trim();
   if (!title || title.length > 500) return { body: null, error: "Укажите название до 500 символов." };
   if (state.notes.length > 4000 || state.location.length > 1000) return { body: null, error: "Сократите заметки или место." };
@@ -114,8 +118,10 @@ export function calendarEventBodyFromEditor(state: CalendarEventEditorState): { 
     body: { ...shared, start_date: state.startDate, end_date_exclusive: addCalendarDays(state.endDate, 1), start_at_utc: null, end_at_utc: null },
     error: null
   };
-  const start = reminderUtcFromLocal(state.startDate, state.startTime, state.timezone);
-  const end = reminderUtcFromLocal(state.endDate, state.endTime, state.timezone);
+  const start = precise?.startAtUtc ?? reminderUtcFromLocal(state.startDate, state.startTime, state.timezone);
+  const end = start && state.durationMinutes !== null
+    ? new Date(Date.parse(start) + state.durationMinutes * 60_000).toISOString().replace(/\.000Z$/, "Z")
+    : precise?.endAtUtc ?? reminderUtcFromLocal(state.endDate, state.endTime, state.timezone);
   if (!start || !end) return { body: null, error: "Это время неоднозначно или недоступно в выбранном часовом поясе." };
   if (Date.parse(end) <= Date.parse(start)) return { body: null, error: "Конец должен быть позже начала." };
   return {
@@ -126,7 +132,7 @@ export function calendarEventBodyFromEditor(state: CalendarEventEditorState): { 
 
 /** Compare editor controls before conversion so untouched times retain seconds and DST identity. */
 export function calendarEventPatchFromEditor(
-  initial: CalendarEventEditorState, state: CalendarEventEditorState
+  initial: CalendarEventEditorState, state: CalendarEventEditorState, original: EventTiming | null = null
 ): ReturnType<typeof calendarEventBodyFromEditor> {
   const body: EventMutationBody = {};
   if (state.title !== initial.title) {
@@ -144,9 +150,14 @@ export function calendarEventPatchFromEditor(
   const shapeChanged = state.allDay !== initial.allDay;
   const zoneChanged = state.timezone !== initial.timezone;
   const startChanged = state.startDate !== initial.startDate || (!state.allDay && state.startTime !== initial.startTime);
-  const endChanged = state.endDate !== initial.endDate || (!state.allDay && state.endTime !== initial.endTime);
+  const durationSelected = !state.allDay && state.durationMinutes !== null;
+  const endChanged = state.endDate !== initial.endDate || (!state.allDay && (state.endTime !== initial.endTime || durationSelected));
   if (shapeChanged || zoneChanged || startChanged || endChanged) {
-    const timing = calendarEventBodyFromEditor(state);
+    const precise = !shapeChanged && !zoneChanged ? {
+      startAtUtc: startChanged ? null : original?.startAtUtc,
+      endAtUtc: endChanged ? null : original?.endAtUtc,
+    } : undefined;
+    const timing = calendarEventBodyFromEditor(state, precise);
     if (!timing.body) return timing;
     if (shapeChanged) body.all_day = state.allDay;
     if (zoneChanged) body.timezone = state.timezone;

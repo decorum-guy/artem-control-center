@@ -53,7 +53,7 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   const pickerRef = useRef<HTMLDivElement>(null);
   const destination = destinations.find((item) => item.id === form.destinationId) ?? destinations[0];
   const validation = mode === "edit" && destination?.providerKind === "icloud"
-    ? calendarEventPatchFromEditor(initialForm, form)
+    ? calendarEventPatchFromEditor(initialForm, form, event)
     : calendarEventBodyFromEditor(form);
   const previewSaveState = calendarEventPreviewSaveState(preview, proposalAccepted);
   const fields = preview?.candidate?.fields ?? {};
