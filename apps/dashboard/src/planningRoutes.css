@@ -591,9 +591,11 @@
 
 .calendar-day-grid .calendar-event-row--timed {
   position: absolute;
+  container: calendar-timed-event / size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "title" "time" "source" "badges";
+  grid-auto-rows: max-content;
   align-content: start;
   align-items: start;
   gap: 1px;
@@ -622,7 +624,16 @@
 .calendar-event-row--timed .planning-route-row__main strong { grid-area: title; font-size: 13px; line-height: 14px; }
 .calendar-event-row--timed .planning-route-row__source { grid-area: source; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 12px; }
 .calendar-event-row--timed .planning-route-row__source span + span::before { content: " · "; }
-.calendar-event-row--timed .calendar-event-row__time { grid-area: time; white-space: nowrap; font-size: 11px; }
+.calendar-event-row--timed .calendar-event-row__time {
+  grid-area: time;
+  margin-block-start: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 14px;
+}
+@container calendar-timed-event (height < 62px) {
+  .calendar-event-row--timed .planning-route-row__main strong { -webkit-line-clamp: 2; }
+}
 .calendar-event-row--timed .calendar-event-row__dot { position: absolute; top: 6px; inset-inline-end: 6px; width: 6px; height: 6px; }
 .calendar-event-row--timed[data-marker-style="dots"] .planning-route-row__main strong { padding-inline-end: 9px; }
 .calendar-event-row--timed .calendar-event-row__badges { grid-area: badges; flex-direction: row; justify-content: flex-start; }

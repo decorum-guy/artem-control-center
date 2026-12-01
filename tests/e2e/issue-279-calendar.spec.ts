@@ -170,6 +170,13 @@ test("Calendar day/night visual review keeps the complete six-week month and age
   await expect(page.locator('[data-date="2026-08-14"]').getByTestId("planning-calendar-event-indicator")).toHaveCount(2);
   const longTitle = page.getByTestId("planning-calendar-event-row").filter({ hasText: "Очень длинное русское название" }).locator("strong");
   expect(await longTitle.evaluate((title) => title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight))).toBeCloseTo(3, 0);
+  const { gap, timeFits } = await longTitle.evaluate((title) => {
+    const card = title.closest("button")!;
+    const time = card.querySelector(".calendar-event-row__time")!.getBoundingClientRect();
+    return { gap: time.top - title.getBoundingClientRect().bottom, timeFits: time.bottom <= card.getBoundingClientRect().bottom };
+  });
+  expect(gap).toBeGreaterThanOrEqual(6);
+  expect(timeFits).toBe(true);
   await capture(page, testInfo, "day-multiple-calendars.png");
   data.setSourceStale(true);
   await page.getByTestId("planning-calendar-refresh").tap();

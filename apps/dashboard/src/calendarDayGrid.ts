@@ -2,7 +2,7 @@ import type { PlanningCalendarEvent } from "@artem/contracts";
 import { calendarDayRangeUtc, DEFAULT_PLANNING_TIME_ZONE } from "./calendarRange";
 
 export const CALENDAR_HOUR_HEIGHT = 76;
-export const CALENDAR_MIN_EVENT_HEIGHT = 56;
+export const CALENDAR_MIN_EVENT_HEIGHT = 58;
 const HOUR_MS = 60 * 60 * 1000;
 
 const timeFormat = new Intl.DateTimeFormat("ru-RU", {
