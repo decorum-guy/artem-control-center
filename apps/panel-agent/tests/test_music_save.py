@@ -236,7 +236,7 @@ def test_voice_acknowledges_before_search_finishes_and_keeps_outcome_on_panel(tm
         await bridge.task
         assert provider.rates == 1
         assert bridge.operation.status == "youtube_like"
-        assert sent == ["Сохраняю."]
+        assert sent == ["Сохраняю.", "В YouTube поставила лайк."]
 
         await bridge.close()
         await feedback.close()
@@ -244,7 +244,7 @@ def test_voice_acknowledges_before_search_finishes_and_keeps_outcome_on_panel(tm
     asyncio.run(check())
 
 
-def test_old_voice_event_can_save_without_interrupting_music_with_late_ack(tmp_path):
+def test_old_voice_event_skips_late_ack_but_allows_bounded_completion(tmp_path):
     async def check():
         station, provider, bridge, time, _ = setup(tmp_path)
         sent = []
@@ -263,7 +263,7 @@ def test_old_voice_event_can_save_without_interrupting_music_with_late_ack(tmp_p
         await bridge.task
         await feedback.task
         assert provider.rates == 1
-        assert not sent
+        assert sent == ["В YouTube поставила лайк."]
 
         await bridge.close()
         await feedback.close()
@@ -291,7 +291,7 @@ def test_unconfirmed_speech_never_repeats_confirmed_like(tmp_path):
         await feedback.task
         bridge.handle(event(time[0]))
         assert provider.rates == 1
-        assert len(utterances) == 1
+        assert utterances == ["Сохраняю.", "В YouTube поставила лайк."]
         assert bridge.operation.status == "in_music"
         await feedback.close()
         await bridge.close()

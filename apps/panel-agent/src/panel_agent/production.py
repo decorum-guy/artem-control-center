@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+
+from . import main as panel_main
+from .alice_native_devices import AliceNativeDevices
+from .tv_api import TVExecutorClient
 
 from .access_middleware import AccessPolicyMiddleware
 from .access_policy import build_access_router
@@ -61,6 +66,18 @@ rog_g703_actions = RogG703ActionExecutor(
     access_policy,
     device=runtime.rog_g703,
 )
+if panel_main.MODE == "production" and SETTINGS.alice_native_devices_enabled and runtime.home_assistant.configured:
+    token_file = Path(panel_main.tv_executor_token) if panel_main.tv_executor_token else None
+    panel_main.native_alice_devices = AliceNativeDevices(
+        tv=TVExecutorClient(token_file),
+        rog=rog_g703_actions,
+        access=access_policy,
+        enabled=lambda: panel_main.startup_lifecycle.phase == "ready"
+        and panel_main._write_allowed(SETTINGS.alice_native_devices_enabled),
+        subscribed=lambda: runtime.home_assistant.native_devices_subscribed,
+        publish=runtime.home_assistant.publish_native_device_event,
+    )
+    runtime.home_assistant.set_native_devices_handler(panel_main.native_alice_devices.handle)
 if SETTINGS.rog_g703_alice_enabled:
     runtime.home_assistant.set_yandex_intent_handler(
         YandexRogVoiceBridge(SETTINGS, rog_g703_actions, runtime.home_assistant).handle

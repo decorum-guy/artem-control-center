@@ -208,3 +208,23 @@ def test_bridge_returns_bounded_truthful_denials(
 
     assert executor.requests == []
     assert responder.responses == [expected]
+
+
+def test_native_cutover_disables_only_legacy_wake() -> None:
+    executor, responder = FakeExecutor(), FakeResponder()
+    subject = YandexRogVoiceBridge(
+        IntegrationSettings(rog_g703_alice_enabled=True, alice_native_devices_enabled=True),
+        executor,
+        responder,
+    )
+
+    async def check():
+        await subject.handle({"command": "включи ASUS"})
+        assert executor.requests == []
+        assert responder.responses == []
+        await subject.handle({"command": "переведи ASUS в сон"})
+        await subject.handle({"command": "переведи ASUS в гибернацию"})
+
+    asyncio.run(check())
+    assert executor.requests == [ROG_G703_SLEEP_ACTION, ROG_G703_HIBERNATE_ACTION]
+    assert len(responder.responses) == 2

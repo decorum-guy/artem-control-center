@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .access_policy import AccessPolicyStore
 from .music_library_types import Continuation, Playlist, ProviderPage, Recording
+from .music_likes import CurrentTrackLikes
 from .music_matching import Candidate, Track, match
 from .station_playback import StationPlaybackCollector
 from .yandex_library import PLAYLIST_ID, PlaylistIndex, YandexLibrary, YandexPageExpired
@@ -339,11 +340,28 @@ class MusicLibrary:
         if station is not None:
             station.on_playback_progress = self._observe_playlist
         self.uncertain_likes: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self.current_likes: CurrentTrackLikes | None = None
 
     def invalidate_youtube_likes(self) -> None:
         self.liked_revision += 1
         self.feeds["youtube"].pages.pop(("LM", None), None)
         self.invalidate_search("youtube", "LM")
+        if self.current_likes is not None:
+            self.current_likes.invalidate("youtube")
+
+    def invalidate_yandex_likes(self) -> None:
+        self.feeds["yandex"].pages.pop(("likes", None), None)
+        self.invalidate_search("yandex", "likes")
+        self.yandex_liked_revision += 1
+        if self.current_likes is not None:
+            self.current_likes.invalidate("yandex")
+
+    def can_like_yandex(self) -> bool:
+        return self.yandex is not None and self.access().authorize(
+            LIKE_CAPABILITY, gate_enabled=self.writes()).allowed
+
+    def yandex_like_version(self):
+        return self.yandex.version() if self.yandex else None
 
     def invalidate_search(self, provider: Provider, source: str) -> None:
         job = self.searches.get(provider)
@@ -438,21 +456,41 @@ class MusicLibrary:
 
     async def like_current(self, track_id: str) -> dict:
         self.access().require(LIKE_CAPABILITY, gate_enabled=self.writes())
-        if self.station.displayed_track(track_id, datetime.now(timezone.utc)) is None:
+        track = self.station.displayed_track(track_id, datetime.now(timezone.utc)) if self.station else None
+        if track is None:
             raise HTTPException(409, "track_changed")
+        return await self.like_captured(track, self.yandex_like_version())
+
+    async def like_captured(self, track: Track, version: object) -> dict:
+        """Internal voice path: same immutable recording as the YouTube operation.
+
+        The browser only reaches like_current, which checks freshness before the
+        first await. A later track change must not redirect either destination.
+        """
+        self.access().require(LIKE_CAPABILITY, gate_enabled=self.writes())
+        track_id = track.source_id
+        if track_id is None or not re.fullmatch(r"[0-9]{1,20}", track_id):
+            return {"status": "unconfirmed"}
         yandex = self.yandex
         if yandex is None:
             raise HTTPException(409, "not_configured")
+        if version is None or yandex.version() != version:
+            raise HTTPException(409, "auth_required")
         if self.like_lock.locked():
             raise HTTPException(409, "busy")
         async with self.like_lock:
-            version = yandex.version()
             key = None
             try:
                 uid = await yandex._account()
+                if yandex.version() != version:
+                    raise MusicAuthRequired
                 key = (uid, track_id)
-                if track_id in await yandex.liked_track_ids(uid):
+                liked = await yandex.liked_track_ids(uid)
+                if yandex.version() != version:
+                    raise MusicAuthRequired
+                if track_id in liked:
                     self.uncertain_likes.pop(key, None)
+                    self.invalidate_yandex_likes()
                     return {"status": "already_liked"}
                 if key in self.uncertain_likes:
                     return {"status": "unconfirmed"}
@@ -470,18 +508,20 @@ class MusicLibrary:
                 except (MusicAuthRequired, MusicUnavailable):
                     if key not in self.uncertain_likes:
                         raise
-                if yandex.version() != version or track_id not in await yandex.liked_track_ids(uid):
+                if yandex.version() != version:
+                    return {"status": "unconfirmed"}
+                confirmed = await yandex.liked_track_ids(uid)
+                if yandex.version() != version or track_id not in confirmed:
                     return {"status": "unconfirmed"}
                 self.uncertain_likes.pop(key, None)
-                self.feeds["yandex"].pages.pop(("likes", None), None)
-                self.invalidate_search("yandex", "likes")
-                self.yandex_liked_revision += 1
+                self.invalidate_yandex_likes()
                 self.access().audit_capability(LIKE_CAPABILITY, result="confirmed")
                 return {"status": "liked"}
             except (MusicAuthRequired, MusicUnavailable) as exc:
                 if key in self.uncertain_likes:
                     return {"status": "unconfirmed"}
-                raise HTTPException(503, "source_unavailable") from exc
+                raise HTTPException(409 if isinstance(exc, MusicAuthRequired) else 503,
+                                    "auth_required" if isinstance(exc, MusicAuthRequired) else "source_unavailable") from exc
 
     def can_play(self) -> bool:
         return self.station is not None and self.access().authorize(
@@ -1061,6 +1101,8 @@ class MusicLibrary:
         await self._play_playlist_position(queue, queue.position + 1, expected_pause=expected_pause)
 
     async def close(self) -> None:
+        if self.current_likes is not None:
+            await self.current_likes.close()
         if self.playlist_queue is not None:
             self._interrupt_playlist(self.playlist_queue, "stopped")
         self.playlist_queue = None
@@ -1122,6 +1164,15 @@ def build_music_library_router(library: MusicLibrary | None) -> APIRouter:
 
     if library is None:
         return router
+
+    @router.get("/current-likes")
+    async def current_likes(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        if library.current_likes is None:
+            return {"trackId": None, "generation": "unconfigured",
+                    "yandex": {"state": "unknown", "checkedAt": None},
+                    "youtube": {"state": "unknown", "checkedAt": None}}
+        return library.current_likes.projection()
 
     @router.post("/youtube/connection/{action}")
     async def change_connection(action: Literal["connect", "cancel", "focus"], request: Request, response: Response):

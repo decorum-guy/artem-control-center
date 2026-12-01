@@ -777,6 +777,7 @@
   min-block-size: 48px;
 }
 
+.planning-alice-reminder-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .planning-alice-reminders-sync {
   display: flex;
   align-items: center;
@@ -862,3 +863,6 @@
 .planning-alice-reminders-destination legend {
   margin-block-end: 6px;
 }
+
+.reminder-dictation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.reminder-dictation button { min-height: 48px; }

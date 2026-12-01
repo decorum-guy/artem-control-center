@@ -1,0 +1,276 @@
+"""Run against a local copy of the pinned TV Executor after applying native-actions.patch."""
+
+import importlib.util
+import json
+from queue import Queue
+from threading import Event, Thread
+from time import monotonic, sleep
+import sys
+import unittest
+from types import ModuleType
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+def load_executor(path):
+    module = ModuleType("tvctl")
+
+    class ControlError(Exception):
+        pass
+
+    class DeviceUnavailable(ControlError):
+        pass
+
+    module.ControlError = ControlError
+    module.DeviceUnavailable = DeviceUnavailable
+    module.HAPP = "fixture.happ"
+    module.TV = object
+    sys.modules["tvctl"] = module
+    spec = importlib.util.spec_from_file_location("native_tv_executor", path)
+    executor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(executor)
+    return executor
+
+
+class FakeTV:
+    def __init__(self):
+        self.effects = []
+        self.screen = "off"
+        self.volume = 5
+        self.muted = False
+        self.vpn = False
+        self.audio_unavailable = False
+        self.allow_vpn = True
+
+    def connect(self):
+        pass
+
+    def guard_payload(self, _addresses):
+        return "fixture-guard"
+
+    def snapshot(self, action=None, payload=None):
+        if action is None:
+            return {"screen": self.screen, "wakefulness": "Awake", "vpn_connected": str(self.vpn).lower(),
+                    "happ_stopped": "false", "policy": "enabled", "adb_guard": "active", "boot_id": "test-boot"}
+        self.effects.append(action)
+        self.screen = action.removeprefix("screen-")
+        return {"screen": self.screen, "wakefulness": "awake"}
+
+    def shell(self, command, *, timeout):
+        if command.startswith("dumpsys audio"):
+            if self.audio_unavailable:
+                return "audio unreadable"
+            return f"streamVolume:{self.volume} Muted: {str(self.muted).lower()} Min: 2 Max: 32"
+        if command.startswith("dumpsys connectivity"):
+            return "yes" if self.vpn else "no"
+        if command.startswith("dumpsys window"):
+            return "focus com.google.android.youtube.tv/MainActivity"
+        self.effects.append(command)
+        if command == "input keyevent KEYCODE_VOLUME_MUTE":
+            self.muted = not self.muted
+        elif command.startswith("cmd media_session volume"):
+            self.volume = int(command.rsplit(" ", 1)[-1])
+        elif "happ://connect_without_ui" in command:
+            self.vpn = self.allow_vpn
+        return "Status: ok"
+
+
+class NativeExecutorTests(unittest.TestCase):
+    def setUp(self):
+        self.tv = FakeTV()
+        self.executor = EXECUTOR.Executor(self.tv, {"adb_allowlist": []})
+
+    def command(self, action, **params):
+        return self.executor.command({"action": action, **params})
+
+    def test_mute_is_idempotent_and_off_is_an_independent_target(self):
+        for target in (True, True, False, False):
+            status, payload = self.command("mute-set", muted=target)
+            self.assertEqual(status, 200)
+            self.assertIs(payload["audio"]["muted"], target)
+        self.assertEqual(self.tv.effects, ["input keyevent KEYCODE_VOLUME_MUTE"] * 2)
+        self.tv.audio_unavailable = True
+        self.assertEqual(self.command("mute-set", muted=True), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(len(self.tv.effects), 2)
+
+    def test_volume_uses_observed_range_and_current_level(self):
+        for percent, relative, expected in [(50, False, 17), (-10, True, 14), (3, True, 15),
+                                              (100, True, 32), (3, True, 32), (0, False, 2)]:
+            with self.subTest(percent=percent, relative=relative):
+                status, payload = self.command("volume-percent", percent=percent, relative=relative)
+                self.assertEqual(status, 200)
+                self.assertEqual(payload["audio"]["volume"], expected)
+        self.assertEqual(len(self.tv.effects), 5)
+        with self.assertRaises(ValueError):
+            self.command("volume-percent", percent=True, relative=False)
+
+    def test_existing_screen_youtube_and_happ_sequence(self):
+        self.assertEqual(self.command("screen-off"), (200, {"outcome": "confirmed", "screen": "off"}))
+        status, youtube = self.command("youtube-start")
+        self.assertEqual(status, 200)
+        self.assertEqual(youtube["outcome"], "app-open")
+        self.assertEqual(self.tv.effects[1], "screen-on")
+        self.assertIn("com.google.android.youtube.tv", self.tv.effects[2])
+        self.assertEqual(self.command("vpn-connect"), (200, {"outcome": "vpn-connected"}))
+        self.assertEqual(self.command("vpn-connect"), (200, {"outcome": "vpn-already-connected"}))
+        self.assertEqual(sum("happ://connect_without_ui" in effect for effect in self.tv.effects), 1)
+
+    def test_busy_does_not_dispatch_or_replay(self):
+        with self.executor.command_lock:
+            self.assertEqual(self.command("mute-set", muted=True), (409, {"outcome": "busy"}))
+        self.assertEqual(self.tv.effects, [])
+
+
+class NativeExecutorHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.tv = FakeTV()
+        executor = EXECUTOR.Executor(self.tv, {"adb_allowlist": []})
+        self.executor = executor
+        executor.monitor = executor.restore_monitor = lambda: None
+        server_type = EXECUTOR.ThreadingHTTPServer
+        ready = Queue()
+
+        def create_server(address, handler):
+            server = server_type(address, handler)
+            ready.put(server)
+            return server
+
+        self.token = "local-http-test-bearer"
+        with patch.object(EXECUTOR, "ThreadingHTTPServer", create_server):
+            self.thread = Thread(target=EXECUTOR.serve, args=(executor, 0, self.token), daemon=True)
+            self.thread.start()
+            self.server = ready.get(timeout=3)
+        self.addCleanup(self.stop_server)
+
+    def stop_server(self):
+        self.server.shutdown()
+        self.thread.join(timeout=3)
+
+    def post(self, **payload):
+        url = f"http://127.0.0.1:{self.server.server_port}/v1/tv/command"
+        request = Request(url, json.dumps(payload).encode(), {
+            "Authorization": "Bearer " + self.token, "Content-Type": "application/json",
+        })
+        return self.request(request)
+
+    def request(self, request):
+        try:
+            response = urlopen(request, timeout=3)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.code, json.load(response)
+
+    def test_native_mute_and_volume_over_http(self):
+        for target in (True, False):
+            with self.subTest(muted=target):
+                status, result = self.post(action="mute-set", muted=target)
+                self.assertEqual(status, 200)
+                self.assertIs(result["audio"]["muted"], target)
+        for percent, relative, level in [(50, False, 17), (-10, True, 14), (10, True, 17)]:
+            with self.subTest(percent=percent, relative=relative):
+                status, result = self.post(action="volume-percent", percent=percent, relative=relative)
+                self.assertEqual(status, 200)
+                self.assertEqual(result["audio"]["volume"], level)
+
+    def test_invalid_types_ranges_and_extra_fields_do_not_touch_tv(self):
+        for payload in [
+            {"action": "mute-set", "muted": 1},
+            {"action": "mute-set", "muted": "false"},
+            {"action": "mute-set", "muted": False, "app": "youtube"},
+            {"action": "volume-percent", "percent": True, "relative": False},
+            {"action": "volume-percent", "percent": 5.0, "relative": False},
+            {"action": "volume-percent", "percent": 5, "relative": "false"},
+            {"action": "volume-percent", "percent": -1, "relative": False},
+            {"action": "volume-percent", "percent": 5, "relative": True, "volume": 5},
+        ]:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.post(**payload), (400, {"outcome": "invalid"}))
+        self.assertEqual(self.tv.effects, [])
+
+
+    def status(self):
+        return self.request(Request(f"http://127.0.0.1:{self.server.server_port}/v1/tv/status",
+                                    headers={"Authorization": "Bearer " + self.token}))[1]
+
+    def test_native_vpn_http_reserves_executor_before_returning_and_reports_late(self):
+        self.executor.publish({"availability": "online", "vpn": False}, monotonic())
+        release = Event()
+        connect_happ = self.executor.connect_happ
+
+        def delayed_connect():
+            assert release.wait(5)
+            return connect_happ()
+
+        self.executor.connect_happ = delayed_connect
+        try:
+            request_id = "a" * 32
+            started = monotonic()
+            self.assertEqual(self.post(action="vpn-start", request_id=request_id),
+                             (202, {"outcome": "accepted", "requestId": request_id}))
+            self.assertLess(monotonic() - started, 1)
+            self.assertFalse(self.status()["vpn"])
+            self.assertEqual(self.status()["nativeVpn"]["outcome"], "running")
+            self.assertEqual(self.post(action="vpn-start", request_id="b" * 32), (409, {"outcome": "busy"}))
+            self.assertEqual(self.post(action="screen-on"), (409, {"outcome": "busy"}))
+            release.set()
+            deadline = monotonic() + 2
+            while self.status()["nativeVpn"]["outcome"] == "running" and monotonic() < deadline:
+                sleep(.01)
+            self.assertEqual(self.status()["nativeVpn"], {"requestId": request_id, "outcome": "confirmed"})
+            self.assertTrue(self.status()["vpn"])
+            self.assertEqual(self.post(action="vpn-start", request_id=request_id), (409, {"outcome": "busy"}))
+            self.assertEqual(sum("happ://connect_without_ui" in effect for effect in self.tv.effects), 1)
+        finally:
+            release.set()
+
+    def test_native_vpn_survives_partial_commands_until_android_reports_disconnection(self):
+        self.executor.refresh()
+        self.assertIs(self.status()["vpn"], False)
+        earlier_poll = monotonic()
+        request_id = "a" * 32
+        self.assertEqual(self.post(action="vpn-start", request_id=request_id),
+                         (202, {"outcome": "accepted", "requestId": request_id}))
+        deadline = monotonic() + 2
+        while self.status()["nativeVpn"]["outcome"] == "running" and monotonic() < deadline:
+            sleep(.01)
+        self.assertEqual(self.status()["nativeVpn"], {"requestId": request_id, "outcome": "confirmed"})
+        self.executor.publish({"availability": "online", "vpn": False}, earlier_poll)
+        self.assertIs(self.status()["vpn"], True)
+
+        for payload in [
+            {"action": "screen-on"}, {"action": "mute-set", "muted": True},
+            {"action": "volume-percent", "percent": 50, "relative": False}, {"action": "youtube-start"},
+        ]:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.post(**payload)[0], 200)
+                self.assertIs(self.tv.vpn, True)
+                self.assertIs(self.status()["vpn"], True)
+
+        self.tv.vpn = False
+        self.executor.refresh()
+        self.assertIs(self.status()["vpn"], False)
+        self.assertEqual(sum("happ://connect_without_ui" in effect for effect in self.tv.effects), 1)
+
+    def test_screen_confirmation_does_not_extend_vpn_freshness_or_hide_new_poll(self):
+        # The monitor started a fresh read before an unrelated screen command.
+        self.executor.publish({"availability": "online", "vpn": True}, monotonic() - 20)
+        poll_started = monotonic()
+        self.assertEqual(self.post(action="screen-on")[0], 200)
+        self.assertEqual(self.status()["availability"], "online")
+        self.assertIsNone(self.status().get("vpn"))
+        self.executor.publish({"availability": "online", "vpn": False}, poll_started)
+        self.assertIs(self.status()["vpn"], False)
+        self.assertEqual(self.status()["screen"], "on")
+
+    def test_native_vpn_does_not_acknowledge_unavailable_executor(self):
+        self.assertEqual(self.post(action="vpn-start", request_id="a" * 32), (503, {"outcome": "offline"}))
+        self.assertEqual(self.tv.effects, [])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("Pass the path of the patched scripts/tv_executor.py")
+    EXECUTOR = load_executor(sys.argv.pop())
+    unittest.main()

@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, Literal
+from typing import Awaitable, Callable, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -24,14 +24,19 @@ from .youtube_music import MusicAuthRequired, MusicProxyUnavailable, MusicSessio
 LOGGER = logging.getLogger(__name__)
 CAPABILITY = "media.youtube.save_current"
 SCENARIO = "Панель · Сохранить песню в YouTube Music"
-SCENARIOS = frozenset({
+YOUTUBE_SCENARIOS = frozenset({
     SCENARIO,
     "Панель · Добавить трек в YouTube Music",
     "Панель · Лайк в YouTube Music",
     "Панель · Сохранить трек в YouTube Music",
 })
+YANDEX_SCENARIOS = frozenset({"Панель · Лайк в Яндекс Музыке"})
+BOTH_SCENARIOS = frozenset({"Панель · Лайк везде", "Панель · Лайк в Яндексе и YouTube"})
+SCENARIOS = YOUTUBE_SCENARIOS | YANDEX_SCENARIOS | BOTH_SCENARIOS
 CHOICE_SECONDS = 90
 VOICE_ACK_SECONDS = 2
+VOICE_COMPLETION_SECONDS = 45
+PROVIDER_SUCCESS = frozenset({"liked", "already_liked", "in_music", "already_in_music", "youtube_like"})
 
 
 def _music_scenario(data: object) -> bool:
@@ -49,6 +54,15 @@ class Operation:
     track: Track | None = None
     session: MusicSession | None = None
     changed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    destinations: tuple[str, ...] = ("youtube",)
+    provider_results: dict[str, str] = field(default_factory=dict)
+    origin: str = "manual"
+    requested_at: datetime | None = None
+    voice_epoch: int = 0
+    completion_attempted: bool = False
+    acknowledgment: asyncio.Task | None = None
+    yandex_version: object = None
+    youtube_version: bytes | None = None
 
 
 class MusicSave:
@@ -60,6 +74,9 @@ class MusicSave:
         self.access, self.writes, self.clock = access, writes, clock
         self.feedback = feedback
         self.on_new_like: Callable[[], None] | None = None
+        self.yandex_like: Callable[[Track, object], Awaitable[dict]] | None = None
+        self.yandex_version: Callable[[], object] = lambda: None
+        self.yandex_allowed: Callable[[], bool] | None = None
         self.session: MusicSession | None = None
         self.operation: Operation | None = None
         self.task: asyncio.Task | None = None
@@ -70,9 +87,28 @@ class MusicSave:
         self.connection = "unchecked" if provider is not None else "not_configured"
         self.last_connected = 0.0
         self.busy_events = 0
+        self.voice_epoch = 0
 
-    def allowed(self) -> bool:
-        return not self.closed and self.access().authorize(CAPABILITY, gate_enabled=self.writes()).allowed
+    def allowed(self, destination: str = "youtube") -> bool:
+        if self.closed:
+            return False
+        if destination == "yandex":
+            return (self.yandex_allowed() if self.yandex_allowed is not None else
+                    self.access().authorize("media.alice.like", gate_enabled=self.writes()).allowed)
+        return self.access().authorize(CAPABILITY, gate_enabled=self.writes()).allowed
+
+    def _operation_allowed(self, op: Operation) -> bool:
+        return any(self.allowed(name) for name in op.destinations)
+
+    def _youtube_version(self) -> bytes | None:
+        version = getattr(self.provider, "version", None)
+        return version() if callable(version) else version
+
+    def _changed_accounts(self, op: Operation) -> set[str]:
+        return {name for name, captured, current in (
+            ("yandex", op.yandex_version, self.yandex_version()),
+            ("youtube", op.youtube_version, self._youtube_version()),
+        ) if name in op.destinations and captured != current}
 
     def _state(self, op: Operation, status: str) -> None:
         op.status, op.changed_at = status, self.clock()
@@ -82,20 +118,68 @@ class MusicSave:
             return
 
         def may_speak() -> bool:
-            return (self.operation is op and self.allowed()
+            return (self.operation is op and self._operation_allowed(op)
+                    and op.voice_epoch == self.voice_epoch
                     and (self.clock() - requested_at).total_seconds() <= VOICE_ACK_SECONDS)
 
         self.feedback.announce(self.target, f"music.{cue}", may_speak)
+        op.acknowledgment = self.feedback.task
+
+    def note_scenario(self, event: dict) -> None:
+        """Fence late responses after another known request to this Station.
+
+        Scenario events do not expose every native microphone utterance. This is
+        deliberately not described as a complete speech/dialogue identifier.
+        """
+        data = event.get("data")
+        fired = parse_datetime(event.get("time_fired"))
+        if (event.get("event_type") == "yandex_scenario" and event.get("origin") == "LOCAL"
+                and isinstance(data, dict) and data.get("entity_id") == self.target and fired is not None
+                and -2 <= (self.clock() - fired).total_seconds() <= 12):
+            self.voice_epoch += 1
+
+    async def _complete_voice(self, op: Operation) -> None:
+        if op.origin != "voice" or op.completion_attempted or self.feedback is None:
+            return
+        op.completion_attempted = True
+
+        def may_speak() -> bool:
+            if (self.operation is not op or op.voice_epoch != self.voice_epoch or op.requested_at is None
+                    or not 0 <= (self.clock() - op.requested_at).total_seconds() <= VOICE_COMPLETION_SECONDS
+                    or not self._operation_allowed(op)):
+                return False
+            if ("youtube" in op.destinations and op.youtube_version != self._youtube_version()
+                    or "yandex" in op.destinations and op.yandex_version != self.yandex_version()):
+                return False
+            if op.track is None:
+                return op.status == "choose_source"
+            current = self.station.displayed_track(op.track.source_id or "", self.clock())
+            return current is not None and current.generation == op.track.generation
+
+        if op.acknowledgment is not None and not op.acknowledgment.done():
+            await asyncio.gather(asyncio.shield(op.acknowledgment), return_exceptions=True)
+        if may_speak():
+            self.feedback.announce_music_result(self.target, op.id, op.destinations,
+                                               op.provider_results, op.status, may_speak)
 
     def _prune(self) -> None:
         if self.session is not None and self.provider is not None and not self.provider.is_current(self.session):
             self.connection = "auth_required"
             self.session = None
-            self.operation = None
             self.saved.clear()
         op = self.operation
-        if op and op.status in {"choose_source", "choose_version"} and (self.clock() - op.changed_at).total_seconds() > CHOICE_SECONDS:
-            self.operation = None
+        if op and op.status in {"choose_source", "choose_version"}:
+            changed_accounts = self._changed_accounts(op)
+            if changed_accounts:
+                # A choice belongs to the captured accounts. Retain its honest
+                # outcome, but make it terminal so a new request is not blocked.
+                op.provider_results.update({name: "auth_required" for name in changed_accounts})
+                self._state(op, "partial" if any(value in PROVIDER_SUCCESS for value in op.provider_results.values())
+                            else "auth_required")
+                op.versions.clear()
+                op.completion_attempted = True
+            elif (self.clock() - op.changed_at).total_seconds() > CHOICE_SECONDS:
+                self.operation = None
 
     def connection_status(self) -> str:
         self._prune()
@@ -107,16 +191,26 @@ class MusicSave:
         self._prune()
         op = self.operation
         result = None
+        changed_accounts = set()
         if op is not None:
+            changed_accounts = self._changed_accounts(op)
+            results = dict(op.provider_results)
+            results.update({name: "auth_required" for name in changed_accounts})
+            status = ("partial" if any(value in PROVIDER_SUCCESS for value in results.values()) else "auth_required"
+                      ) if changed_accounts else op.status
             options = (
+                [] if changed_accounts else
                 [{"id": str(idx), "title": item.title, "artist": item.artist, "duration": item.duration, "album": item.album}
                  for idx, item in enumerate(op.source_options)] if op.status == "choose_source" else
                 [{**asdict(item), "id": item.video_id, "artist": item.artist} for item in op.versions] if op.status == "choose_version" else []
             )
-            result = {"id": op.id, "status": op.status, "title": op.title, "options": options}
+            result = {"id": op.id, "status": status, "title": op.title, "options": options,
+                      "trackId": op.track.source_id if op.track else None, "origin": op.origin,
+                      "destinations": list(op.destinations), "providerResults": results}
         return {"connection": self.connection_status(), "channel": self.session.handle if self.session else None,
                 "destination": "Понравившаяся музыка", "operation": result, "busyEvents": self.busy_events,
-                "canChoose": self.allowed() and self.session is not None,
+                "canChoose": bool(op and not changed_accounts and self._operation_allowed(op)
+                                  and (op.status == "choose_source" or self.allowed() and self.session is not None)),
                 "canStart": self.allowed() and self.provider is not None}
 
     def paired_track(self, video_id: str) -> str | None:
@@ -143,14 +237,21 @@ class MusicSave:
         if len(self.seen) > 256:
             self.seen.popitem(last=False)
         self._prune()
+        # New known speech suppresses an older completion even if this action is busy.
+        self.voice_epoch += 1
         if (self.task is not None and not self.task.done()
                 or self.operation is not None and self.operation.status.startswith("choose_")):
             self.busy_events = min(self.busy_events + 1, 9999)
             return
         # Snapshot context synchronously before authorization and any network await.
         tracks = self.station.capture_tracks(now)
-        op = self.operation = Operation(source_options=tracks, changed_at=now)
-        if not self.allowed():
+        name = data["scenario_name"]
+        destinations = ("yandex", "youtube") if name in BOTH_SCENARIOS else ("yandex",) if name in YANDEX_SCENARIOS else ("youtube",)
+        op = self.operation = Operation(source_options=tracks, changed_at=now,
+                                        destinations=destinations, origin="voice", requested_at=min(fired, now),
+                                        voice_epoch=self.voice_epoch, yandex_version=self.yandex_version(),
+                                        youtube_version=self._youtube_version())
+        if not self._operation_allowed(op):
             self._state(op, "blocked")
         elif not tracks:
             self._state(op, "no_track")
@@ -172,10 +273,23 @@ class MusicSave:
         track = self.station.displayed_track(track_id, now)
         if track is None:
             raise HTTPException(409, "track_changed")
-        op = self.operation = Operation(title=track.title, track=track, source_options=(track,), changed_at=now)
+        op = self.operation = Operation(title=track.title, track=track, source_options=(track,), changed_at=now,
+                                        youtube_version=self._youtube_version())
         self.task = asyncio.create_task(self._run(op), name="music-save-manual")
 
     async def _run(self, op: Operation, choice: Candidate | None = None) -> None:
+        if op.track is None and len(op.source_options) > 1:
+            self._state(op, "choose_source")
+            await self._complete_voice(op)
+            return
+        op.track = op.track or op.source_options[0]
+        op.title = op.track.title
+        if "yandex" in op.destinations and "yandex" not in op.provider_results:
+            await self._save_yandex(op)
+        if "youtube" not in op.destinations:
+            self._finish(op)
+            await self._complete_voice(op)
+            return
         try:
             if self.provider is None:
                 raise MusicAuthRequired
@@ -186,15 +300,12 @@ class MusicSave:
                 if session.generation != self.session.generation:
                     raise MusicAuthRequired
                 self.session = session
+            if self.session.generation != op.youtube_version:
+                raise MusicAuthRequired
             if op.session is not None and op.session.generation != self.session.generation:
                 raise MusicAuthRequired
             op.session = self.session
             self.connection, self.last_connected = "connected", time.monotonic()
-            if op.track is None and len(op.source_options) > 1:
-                self._state(op, "choose_source")
-                return
-            op.track = op.track or op.source_options[0]
-            op.title = op.track.title
             if choice is None:
                 key = (op.session.generation, op.track.source_id)
                 choice = self.saved.get(key) if op.track.source_id else None
@@ -223,6 +334,47 @@ class MusicSave:
         except Exception:
             self._state(op, "unavailable")
             LOGGER.warning("Music save failed")
+        finally:
+            op.provider_results["youtube"] = op.status
+            self._finish(op)
+            await self._complete_voice(op)
+
+    async def _save_yandex(self, op: Operation) -> None:
+        assert op.track is not None
+        if not self.allowed("yandex"):
+            op.provider_results["yandex"] = "blocked"
+            return
+        if self.yandex_like is None:
+            op.provider_results["yandex"] = "not_configured"
+            return
+        try:
+            result = await self.yandex_like(op.track, op.yandex_version)
+            op.provider_results["yandex"] = result.get("status", "unconfirmed")
+        except HTTPException as exc:
+            op.provider_results["yandex"] = (
+                "blocked" if exc.status_code == 403 else "auth_required" if exc.detail == "auth_required"
+                else "not_configured" if exc.detail == "not_configured" else "unavailable"
+            )
+        except (MusicAuthRequired, MusicUnavailable) as exc:
+            op.provider_results["yandex"] = "auth_required" if isinstance(exc, MusicAuthRequired) else "unavailable"
+        except Exception:
+            op.provider_results["yandex"] = "unavailable"
+
+    def _finish(self, op: Operation) -> None:
+        if op.status.startswith("choose_"):
+            return
+        if op.destinations == ("youtube",):
+            return
+        results = [op.provider_results.get(name) for name in op.destinations]
+        if op.destinations == ("yandex",):
+            state = {"liked": "liked_yandex", "already_liked": "already_liked_yandex"}.get(results[0], results[0])
+        elif all(value in PROVIDER_SUCCESS for value in results):
+            state = "liked_all"
+        elif any(value in PROVIDER_SUCCESS for value in results):
+            state = "partial"
+        else:
+            state = "failed"
+        self._state(op, state or "unconfirmed")
 
     async def _save(self, op: Operation, candidate: Candidate, session: MusicSession) -> None:
         assert self.provider is not None and op.track is not None
@@ -261,7 +413,7 @@ class MusicSave:
         self.provider.require_current(session)
         state = "already_in_music" if already_liked and in_music else "in_music" if in_music else "youtube_like"
         self._state(op, state)
-        if not already_liked and self.on_new_like is not None:
+        if self.on_new_like is not None:
             self.on_new_like()
         self.access().audit_capability(CAPABILITY, result=state)
         if op.track.source_id:
@@ -274,10 +426,13 @@ class MusicSave:
     def choose(self, identity: str, stage: str, choice_id: str) -> None:
         self._prune()
         op = self.operation
-        if not self.allowed():
-            raise HTTPException(403, "music_write_blocked")
         if op is None or op.id != identity or op.status != stage:
             raise HTTPException(409, "music_choice_expired")
+        if not (self._operation_allowed(op) if stage == "choose_source" else self.allowed()):
+            raise HTTPException(403, "music_write_blocked")
+        # A later manual choice gets its result in the panel, not an unsolicited
+        # late reply to the original voice request.
+        op.completion_attempted = True
         choice = None
         if stage == "choose_source":
             if choice_id not in {"0", "1"} or int(choice_id) >= len(op.source_options):
@@ -338,8 +493,11 @@ def dispatch_scenario(event: dict, music: MusicSave | None, tv: Callable[[dict],
     if _music_scenario(data):
         if music is not None:
             music.handle(event)
-    elif tv is not None:
-        tv(event)
+    else:
+        if music is not None:
+            music.note_scenario(event)
+        if tv is not None:
+            tv(event)
 
 
 def build_music_save_router(service: MusicSave | None) -> APIRouter:

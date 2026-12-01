@@ -4,7 +4,7 @@ import type { PlanningCalendarEvent } from "@artem/contracts";
 import { addCalendarDays, DEFAULT_PLANNING_TIME_ZONE } from "./calendarRange";
 import {
   calendarDurationPresets, calendarEditorFromParsedBody, calendarEditorWithDuration,
-  calendarEditorWithStart, calendarEventBodyFromEditor, initialCalendarEventEditorState,
+  calendarEditorWithStart, calendarEventBodyFromEditor, calendarEventPatchFromEditor, initialCalendarEventEditorState,
   type CalendarEditorDestination
 } from "./calendarEventEditor";
 import { CalendarTimePicker } from "./CalendarTimePicker";
@@ -40,7 +40,8 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   conflict: boolean;
   onReload: () => Promise<void>;
 }) {
-  const [form, setForm] = useState(() => initialCalendarEventEditorState(selectedDate, destinations.find((destination) => destination.writable)?.id ?? destinations[0]?.id ?? "", event));
+  const [initialForm] = useState(() => initialCalendarEventEditorState(selectedDate, destinations.find((destination) => destination.writable)?.id ?? destinations[0]?.id ?? "", event));
+  const [form, setForm] = useState(initialForm);
   const [activeTime, setActiveTime] = useState<"start" | "end">("start");
   const [saving, setSaving] = useState(false);
   const [phraseOpen, setPhraseOpen] = useState(false);
@@ -51,7 +52,11 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
   const titleRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const destination = destinations.find((item) => item.id === form.destinationId) ?? destinations[0];
-  const validation = calendarEventBodyFromEditor(form);
+  const editingProviderEvent = mode === "edit" && destination?.providerKind === "icloud";
+  const originalStartUtc = editingProviderEvent && event?.timezone === form.timezone && !event.allDay ? event.startAtUtc : null;
+  const validation = editingProviderEvent
+    ? calendarEventPatchFromEditor(initialForm, form, event)
+    : calendarEventBodyFromEditor(form);
   const previewSaveState = calendarEventPreviewSaveState(preview, proposalAccepted);
   const fields = preview?.candidate?.fields ?? {};
 
@@ -114,7 +119,7 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
         <span>Весь день</span><span className="calendar-editor__switch-track" aria-hidden="true"><span /></span>
       </button>
       <div className="calendar-editor__dates">
-        <DateControl label="Дата начала" value={form.startDate} onChange={(value) => setForm((current) => calendarEditorWithStart(current, { startDate: value }))} testId="calendar-editor-start-date" />
+        <DateControl label="Дата начала" value={form.startDate} onChange={(value) => setForm((current) => calendarEditorWithStart(current, { startDate: value }, originalStartUtc))} testId="calendar-editor-start-date" />
         <DateControl label={form.allDay ? "Последний день" : "Дата конца"} value={form.endDate} onChange={(value) => setForm({ ...form, endDate: value, durationMinutes: null })} testId="calendar-editor-end-date" />
       </div>
       {form.allDay ? <p className="calendar-editor__span" data-testid="calendar-editor-all-day-span">Весь день: {form.startDate === form.endDate ? readableCalendarDate(form.startDate) : `${readableCalendarDate(form.startDate)} — ${readableCalendarDate(form.endDate)}`} включительно</p> : <>
@@ -127,19 +132,19 @@ export function CalendarMutationSheet({ mode, event, selectedDate, destinations,
           label={activeTime === "start" ? "Начало" : "Конец"}
           value={activeTime === "start" ? form.startTime : form.endTime}
           onChange={(value) => setForm((current) => activeTime === "start"
-            ? calendarEditorWithStart(current, { startTime: value })
+            ? calendarEditorWithStart(current, { startTime: value }, originalStartUtc)
             : { ...current, endTime: value, durationMinutes: null })}
         /></div>
         <div className="calendar-editor__presets" role="group" aria-label="Длительность">
           <span className="calendar-editor__field-label">Длительность</span>
-          {calendarDurationPresets.map((minutes) => <button type="button" key={minutes} aria-pressed={form.durationMinutes === minutes} onClick={() => setForm((current) => calendarEditorWithDuration(current, minutes))}>{minutes < 60 ? `${minutes} мин` : `${minutes / 60} ${minutes === 60 ? "час" : "часа"}`}</button>)}
+          {calendarDurationPresets.map((minutes) => <button type="button" key={minutes} aria-pressed={form.durationMinutes === minutes} onClick={() => setForm((current) => calendarEditorWithDuration(current, minutes, originalStartUtc))}>{minutes < 60 ? `${minutes} мин` : `${minutes / 60} ${minutes === 60 ? "час" : "часа"}`}</button>)}
         </div>
       </>}
       <label className="calendar-editor__field"><span className="calendar-editor__field-label">Место <small>необязательно</small></span><input value={form.location} maxLength={1000} onChange={(change) => setForm({ ...form, location: change.target.value })} /></label>
       <label className="calendar-editor__field"><span className="calendar-editor__field-label">Заметки <small>необязательно</small></span><textarea value={form.notes} maxLength={4000} rows={2} onChange={(change) => setForm({ ...form, notes: change.target.value })} /></label>
       <p className="calendar-editor__timezone">Часовой пояс: {form.timezone}</p>
       {validation.error && form.title.trim() && <p className="calendar-editor__error" role="status">{validation.error}</p>}
-      {conflict && <div className="calendar-editor__conflict" role="alert"><strong>Событие изменилось</strong><p>Перечитайте актуальную запись перед сохранением.</p><button type="button" className="planning-secondary-button" onClick={() => void onReload()}>Перечитать событие</button></div>}
+      {conflict && <div className="calendar-editor__conflict" role="alert"><strong>Перечитайте событие</strong><p>Перед сохранением нужна актуальная версия записи.</p><button type="button" className="planning-secondary-button" onClick={() => void onReload()}>Перечитать событие</button></div>}
       {mode === "create" && <details className="calendar-editor__phrase" open={phraseOpen} onToggle={(event) => setPhraseOpen(event.currentTarget.open)}>
         <summary>Ввести фразой</summary>
         <div className="calendar-editor__phrase-body">

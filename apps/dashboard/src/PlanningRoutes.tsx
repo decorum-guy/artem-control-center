@@ -1072,7 +1072,9 @@ function CalendarDetailSheet({
         {event.location && <p className="calendar-detail__location">{event.location}</p>}
         {event.notes && <div className="calendar-detail__notes"><span>Заметки</span><p>{event.notes}</p></div>}
       </div>
-      {!deleted && !canEdit && !canDelete && <p className="calendar-detail__readonly">Только просмотр · редактирование недоступно</p>}
+      {!deleted && !canEdit && !canDelete && <p className="calendar-detail__readonly">{event.providerWriteState === "unavailable"
+        ? "Источник пока не подтвердил возможность изменить это событие."
+        : "Только просмотр · редактирование недоступно"}</p>}
       {deleted && <p className="calendar-detail__readonly">Событие удалено.</p>}
       <section className="calendar-detail__metadata" aria-label="Источник и состояние">
         <h3>Источник и состояние</h3>
@@ -1622,11 +1624,13 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
       } else {
         const mutationError = error instanceof PlanningMutationError ? error : null;
         const conflict = mutationError?.mutationCode === "conflict";
-        if (conflict) setMutationConflict(true);
+        if (conflict || (provider && action === "edit" && mutationError?.mutationCode === "uncertain")) {
+          setMutationConflict(true);
+        }
         const disabled = mutationError?.mutationCode === "disabled";
         const notFound = mutationError?.mutationCode === "not_found";
         if (provider && mutationError?.mutationCode === "uncertain") {
-          // Re-read authoritative Calendar state once; never replay the provider write.
+          // Refresh the visible calendar without confirming or replaying the write.
           setRetry((value) => value + 1);
         }
         if (notFound) {

@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from panel_agent.alice_native_devices import (
+    COMMAND_EVENT, RESULT_EVENT, STATE_EVENT, AliceNativeDevices, parse_command, tv_state,
+)
+
+NOW = datetime(2026, 11, 30, tzinfo=timezone.utc)
+CONFIG = Path(__file__).resolve().parents[3] / "integration-patches/home-assistant"
+
+
+def event(action, key="a", **params):
+    return {
+        "event_type": COMMAND_EVENT, "origin": "LOCAL", "time_fired": NOW.isoformat(),
+        "context": {"id": "local-ha-context"},
+        "data": {"request_id": key * 32, "action": action, **params},
+    }
+
+
+@pytest.mark.parametrize(("action", "params"), [
+    ("mute-set", {"muted": "false"}),
+    ("volume-percent", {"percent": -5, "relative": False}),
+    ("volume-percent", {"percent": 5}),
+    ("youtube-start", {"app": "untrusted"}),
+    ("asus-wake", {"off": True}),
+    ("asus-sleep", {}),
+])
+def test_native_payload_has_no_generic_or_shutdown_command(action, params):
+    assert parse_command(event(action, **params), NOW) is None
+    assert parse_command(event("mute-set", muted=False), NOW)[2].muted is False
+    assert parse_command(event("screen-on"), NOW + timedelta(seconds=4)) is None
+
+
+def test_tv_observation_preserves_zero_false_and_unknown():
+    status = {
+        "availability": "online", "screen": "off", "controls": {"nativeHome": True, "connectHapp": True},
+        "minVolume": 2, "maxVolume": 32, "volume": 2, "muted": False, "vpn": False,
+        "apps": [{"id": "youtube"}],
+    }
+    assert tv_state(status) == {
+        "tv_online": True, "screen": "off", "volume_percent": 0, "muted": False,
+        "youtube_available": True, "vpn_available": True, "vpn_connected": False,
+    }
+    status["availability"] = "offline"
+    assert tv_state(status)["screen"] is None
+    assert tv_state(status)["muted"] is None
+    assert not tv_state({"availability": "online", "screen": "off"})["tv_online"]
+
+
+class Executor:
+    def __init__(self):
+        self.calls = []
+        self.response = (200, {"outcome": "confirmed", "audio": {"muted": True}})
+        self.release = Event()
+        self.release.set()
+        self.status = {"availability": "online", "controls": {"nativeHome": True, "connectHapp": True}, "vpn": False}
+
+    def invoke(self, command=None):
+        if command is None:
+            return 200, self.status
+        self.calls.append(command.model_dump(exclude_none=True))
+        assert self.release.wait(1)
+        return self.response
+
+
+class Rog:
+    def __init__(self):
+        self.starts = []
+        self.terminal = SimpleNamespace(status="verifying", result={"packetsSent": 1})
+        self.device = SimpleNamespace(status="offline", observed_health=lambda **_: False, configured=True)
+
+    def gate_enabled(self, action):
+        return True
+
+    def availability(self, action):
+        return {"allowed": True}
+
+    async def start(self, request, *, verify_wake_state):
+        assert verify_wake_state
+        self.starts.append(request.actionId)
+        return SimpleNamespace(correlationId="fixture-wake")
+
+    def get(self, correlation_id):
+        return self.terminal
+
+
+class Harness:
+    def __init__(self):
+        self.reports = []
+        self.states = []
+        self.enabled = True
+        self.tv, self.rog = Executor(), Rog()
+        self.access = SimpleNamespace(
+            authorize=lambda *args, **kwargs: SimpleNamespace(allowed=True),
+            audit_capability=lambda *args, **kwargs: None,
+        )
+        self.bridge = AliceNativeDevices(
+            tv=self.tv, rog=self.rog, access=self.access, enabled=lambda: self.enabled,
+            subscribed=lambda: True, publish=self.publish, clock=lambda: NOW,
+        )
+
+    async def publish(self, kind, payload):
+        if kind == STATE_EVENT:
+            self.states.append(payload)
+        else:
+            self.reports.append((kind, payload["outcome"]))
+
+
+def test_only_one_tv_write_for_duplicate_and_busy_requests():
+    async def check():
+        h = Harness()
+        h.tv.release.clear()
+        h.bridge.handle(event("mute-set", muted=True))
+        h.bridge.handle(event("mute-set", muted=True))
+        h.bridge.handle(event("volume-percent", "b", percent=-3, relative=True))
+        await h.bridge._jobs["busy-tv"]
+        h.tv.release.set()
+        await h.bridge._jobs["tv"]
+        assert h.tv.calls == [{"action": "mute-set", "muted": True}]
+        assert h.reports == [(RESULT_EVENT, "busy"), (RESULT_EVENT, "confirmed")]
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(("action", "params", "response", "expected"), [
+    ("screen-off", {}, (200, {"outcome": "confirmed", "screen": "off"}), "confirmed"),
+    ("screen-off", {}, (200, {"outcome": "confirmed", "screen": "on"}), "unconfirmed"),
+    ("volume-percent", {"percent": 70, "relative": False}, (200, {"outcome": "confirmed", "audio": {"volume": 33}}), "confirmed"),
+    ("volume-percent", {"percent": -3, "relative": True}, (503, {"outcome": "offline"}), "offline"),
+    ("youtube-start", {}, (200, {"outcome": "app-open"}), "confirmed"),
+    ("mute-set", {"muted": False}, (200, {"outcome": "confirmed", "audio": {"muted": True}}), "unconfirmed"),
+])
+def test_tv_result_has_action_specific_confirmation(action, params, response, expected):
+    async def check():
+        h = Harness()
+        h.tv.response = response
+        h.bridge.handle(event(action, **params))
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, expected)]
+        assert h.tv.calls == [{"action": action, **params}]
+        h.enabled = False
+        h.bridge.handle(event(action, "b", **params))
+        await h.bridge._jobs["tv"]
+        assert h.reports[-1] == (RESULT_EVENT, "blocked")
+        assert len(h.tv.calls) == 1
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+
+
+@pytest.mark.parametrize("final", ["confirmed", "unconfirmed"])
+def test_vpn_receipt_precedes_independent_state(final):
+    async def check():
+        h = Harness()
+        key = "a" * 32
+        h.tv.response = (202, {"outcome": "accepted", "requestId": key})
+        h.tv.status["nativeVpn"] = {"requestId": key, "outcome": "running"}
+        h.bridge.handle(event("vpn-connect"))
+        async with asyncio.timeout(1):
+            while not h.reports:
+                await asyncio.sleep(.01)
+        assert h.reports == [(RESULT_EVENT, "accepted")]
+        assert h.states == []
+        h.bridge.handle(event("vpn-connect", "b"))
+        await h.bridge._jobs["busy-tv"]
+        h.tv.status.update(vpn=final == "confirmed", nativeVpn={"requestId": key, "outcome": final})
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, "accepted"), (RESULT_EVENT, "busy"), (RESULT_EVENT, final)]
+        assert h.tv.calls == [{"action": "vpn-start", "request_id": key}]
+        assert h.states[-1]["vpn_connected"] is (final == "confirmed")
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+
+def test_unavailable_tv_executor_cannot_acknowledge():
+    async def check():
+        h = Harness()
+        h.tv.response = (503, {"outcome": "offline"})
+        h.bridge.handle(event("vpn-connect"))
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, "offline")]
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+def test_asus_acknowledgement_precedes_verified_health():
+    async def check():
+        h = Harness()
+        h.bridge.handle(event("asus-wake"))
+        await asyncio.sleep(0)
+        assert h.rog.starts == ["system.rog_g703.wake"]
+        assert h.reports == [(RESULT_EVENT, "accepted")]
+        assert h.states == []
+        h.rog.terminal = SimpleNamespace(status="online", result={"onlineConfirmed": True})
+        h.rog.device.observed_health = lambda **_: True
+        await h.bridge._jobs["asus"]
+        assert h.reports == [(RESULT_EVENT, "accepted"), (RESULT_EVENT, "confirmed")]
+        assert h.states[-1]["asus_ready"] is True
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+
+def test_ha_gateway_timeout_ignores_late_result_and_requires_correlated_confirmation():
+    path = CONFIG / "config/custom_components/artem_native_devices/native_gateway.py"
+    spec = importlib.util.spec_from_file_location("native_gateway_fixture", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    async def check():
+        requests = []
+        gateway = module.NativeGateway(requests.append, accept_timeout=0.02)
+        gateway.state({
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "tv_online": True, "tv_writable": True, "vpn_available": True,
+        })
+        with pytest.raises(module.NativeDeviceError, match="unconfirmed"):
+            await gateway.execute("vpn-connect")
+        assert len(requests) == 1
+        with pytest.raises(module.NativeDeviceError, match="busy"):
+            await gateway.execute("vpn-connect")
+        gateway.result({"request_id": requests[0]["request_id"], "outcome": "confirmed"})
+        next_command = asyncio.create_task(gateway.execute("vpn-connect"))
+        await asyncio.sleep(0)
+        gateway.result({"request_id": requests[0]["request_id"], "outcome": "confirmed"})
+        assert not next_command.done()
+        gateway.result({"request_id": requests[1]["request_id"], "outcome": "accepted"})
+        await next_command
+        with pytest.raises(module.NativeDeviceError, match="busy"):
+            await gateway.execute("vpn-connect")
+        gateway.result({"request_id": requests[1]["request_id"], "outcome": "confirmed"})
+        gateway.expire()
+        with pytest.raises(module.NativeDeviceError, match="offline"):
+            await gateway.execute("vpn-connect")
+        gateway.close()
+
+    asyncio.run(check())
+
+
+def test_export_is_only_tv_and_launch_buttons_and_uses_signed_native_volume():
+    config = yaml.safe_load((CONFIG / "native-devices-yandex.example.yaml").read_text())
+    exporter = config["yandex_smart_home"]
+    entities = exporter["entity_config"]
+    assert set(exporter["filter"]["include_entities"]) == set(entities) == {
+        "media_player.artem_native_tv", "button.artem_tv_youtube", "button.artem_tv_vpn", "button.artem_asus_wake",
+    }
+    television = entities["media_player.artem_native_tv"]
+    assert television["type"] == "devices.types.media_device.tv"
+    volume = television["custom_ranges"]["volume"]
+    assert {mode: volume[mode]["action"] for mode in ("set_value", "increase_value", "decrease_value")} == {
+        "set_value": "artem_native_devices.set_tv_volume",
+        "increase_value": "artem_native_devices.adjust_tv_volume",
+        "decrease_value": "artem_native_devices.adjust_tv_volume",
+    }
+    assert all(volume[mode]["data"] == {"percent": "{{ value }}"}
+               for mode in ("set_value", "increase_value", "decrease_value"))
+    assert all(not entry.get("slow") for entry in entities.values())
+    assert all(entry.get("turn_off") is False for key, entry in entities.items() if key.startswith("button."))

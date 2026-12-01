@@ -233,7 +233,7 @@ async function installTaskRead(page: Page, options: { delayView?: "overdue"; del
 function nativeReminders(title: string) {
   return {
     status: "fresh", observedAt: "2026-11-24T05:00:00Z", canCreate: true, canReschedule: true,
-    items: [{ id: "fixture", title, dueAt: "2026-11-25T14:00:00Z", timezone: "Europe/Moscow", repeats: false }]
+    items: [{ id: "fixture", title, dueAt: new Date(Date.now() + 86_400_000).toISOString(), timezone: "Europe/Moscow", repeats: false }]
   };
 }
 

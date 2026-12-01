@@ -528,6 +528,7 @@ class RogG703Device:
         self.last_error: str | None = None
         self._missed_probes = 0
         self._expected_offline = False
+        self._health_observation: tuple[float, bool | None] | None = None
         self.observed_at = _iso()
         self.last_transition_at = self.observed_at
         self._on_change: ChangeCallback | None = None
@@ -567,15 +568,24 @@ class RogG703Device:
             except asyncio.CancelledError:
                 pass
 
+    def observed_health(self, max_age_seconds: float) -> bool | None:
+        observation = self._health_observation
+        if observation is None or self._clock() - observation[0] >= max_age_seconds:
+            return None
+        return observation[1]
+
     async def _probe_health(self) -> tuple[bool, str | None]:
         try:
-            return await self.companion.health(), None
+            online, error = await self.companion.health(), None
         except RogPowerBackendError as exc:
-            return False, None if exc.unreachable else exc.code
+            online, error = False, None if exc.unreachable else exc.code
         except (ConnectionError, OSError, TimeoutError):
-            return False, None
+            online, error = False, None
         except Exception:
-            return False, "action_failed"
+            online, error = False, "action_failed"
+        # This is backend readiness. Invalid or unauthorized replies are unknown.
+        self._health_observation = (self._clock(), None if error else online)
+        return online, error
 
     async def refresh(self) -> bool:
         if not self.enabled or self.status in {"waking", "sleeping", "hibernating"}:
@@ -623,12 +633,10 @@ class RogG703Device:
         deadline = self._clock() + timeout_seconds
         delay = 0.25
         while self._clock() < deadline:
-            try:
-                if await self.companion.health():
-                    await self.set_status("online")
-                    return True
-            except Exception:
-                pass
+            online, _ = await self._probe_health()
+            if online:
+                await self.set_status("online")
+                return True
             remaining = deadline - self._clock()
             if remaining <= 0:
                 break
@@ -810,8 +818,11 @@ class RogG703ActionExecutor:
         payload["status"] = self.device.status
         return payload
 
-    async def start(self, request: RogG703ActionRequest) -> RogG703ActionExecution:
+    async def start(
+        self, request: RogG703ActionRequest, *, verify_wake_state: bool = False,
+    ) -> RogG703ActionExecution:
         action_id = request.actionId
+        verify_wake_state = verify_wake_state and action_id == ROG_G703_WAKE_ACTION
         self.access.require(
             action_id,
             gate_enabled=self.gate_enabled(action_id),
@@ -821,7 +832,7 @@ class RogG703ActionExecutor:
                 self.cooldowns.get(action_id) is not None
                 and self.cooldowns[action_id] > _now()
             ),
-            precondition_ok=self._precondition_ok(action_id),
+            precondition_ok=self._precondition_ok(action_id) or (verify_wake_state and self.device.status == "online"),
         )
         correlation_id = str(uuid.uuid4())
         execution = RogG703ActionExecution(
@@ -840,7 +851,7 @@ class RogG703ActionExecutor:
             result="accepted",
             correlation_id=correlation_id,
         )
-        asyncio.create_task(self._execute(correlation_id))
+        asyncio.create_task(self._execute(correlation_id, verify_wake_state=verify_wake_state))
         return execution.model_copy(deep=True)
 
     def get(self, correlation_id: str) -> RogG703ActionExecution:
@@ -869,7 +880,7 @@ class RogG703ActionExecutor:
             }
         )
 
-    async def _execute(self, correlation_id: str) -> None:
+    async def _execute(self, correlation_id: str, *, verify_wake_state: bool = False) -> None:
         execution = self.executions[correlation_id]
         action_id = execution.actionId
         try:
@@ -879,7 +890,7 @@ class RogG703ActionExecutor:
                 self._lock_loop = loop
             async with self._lock:
                 if action_id == ROG_G703_WAKE_ACTION:
-                    await self._execute_wake(correlation_id)
+                    await self._execute_wake(correlation_id, verify_wake_state=verify_wake_state)
                 elif action_id == ROG_G703_HIBERNATE_ACTION:
                     await self._execute_hibernate(correlation_id)
                 elif action_id == ROG_G703_SLEEP_ACTION:
@@ -902,7 +913,19 @@ class RogG703ActionExecutor:
             if self.active_correlation_id == correlation_id:
                 self.active_correlation_id = None
 
-    async def _execute_wake(self, correlation_id: str) -> None:
+    async def _execute_wake(self, correlation_id: str, *, verify_wake_state: bool = False) -> None:
+        if verify_wake_state:
+            online, error = await self.device._probe_health()
+            if online:
+                await self.device.set_status("online")
+                self._update(correlation_id, "online", result={"packetsSent": 0, "onlineConfirmed": True})
+                self.access.audit_capability(ROG_G703_WAKE_ACTION, result="success", correlation_id=correlation_id)
+                return
+            if error:
+                self._update(correlation_id, "failed", error=error)
+                await self.device.set_status("unavailable", error=error)
+                self.access.audit_capability(ROG_G703_WAKE_ACTION, result=error, correlation_id=correlation_id)
+                return
         self._update(correlation_id, "waking")
         await self.device.set_status("waking")
         try:
