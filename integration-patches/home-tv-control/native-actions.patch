@@ -1,6 +1,8 @@
+diff --git a/scripts/tv_executor.py b/scripts/tv_executor.py
+index 1653043..1407893 100644
 --- a/scripts/tv_executor.py
 +++ b/scripts/tv_executor.py
-@@ -26,8 +26,8 @@
+@@ -26,8 +26,8 @@ APPS = {
                  "standard_launcher": True},
  }
  ACTIONS = {*KEYS, "screen-on", "screen-off", "open-app", "open-link", "saved",
@@ -11,7 +13,7 @@
  NAVIGATION = KEYS.keys() - AUDIO
  MAX_NAVIGATION_KEYS = 8
  LOG = logging.getLogger(__name__)
-@@ -277,7 +277,7 @@
+@@ -277,7 +277,7 @@ class Executor:
                   "settled": "not-needed"}.get(self.happ_launch, "unknown")
                  if state.get("boot") == self.boot and self.boot else "unknown",
          }}
@@ -20,7 +22,7 @@
                  "apps": [{"id": k, "label": v["label"], "links": bool(v.get("links"))}
                                     for k, v in self.apps.items()],
                  "saved": [{"id": k, "label": v["label"]} for k, v in self.saved.items()],
-@@ -288,7 +288,9 @@
+@@ -288,7 +288,9 @@ class Executor:
              observed = self.read_audio()
              if action == "mute":
                  confirmed = before["muted"] is not None and observed["muted"] is not None and before["muted"] != observed["muted"]
@@ -31,7 +33,7 @@
                  confirmed = observed["volume"] == target
              else:
                  old, new = before["volume"], observed["volume"]
-@@ -334,7 +336,9 @@
+@@ -334,7 +336,9 @@ class Executor:
          action = request.get("action")
          if not isinstance(action, str) or action not in ACTIONS:
              raise ValueError("Unknown TV action")
@@ -42,7 +44,7 @@
          if set(request) - {"action"} - extra_fields.get(action, {"app", "url", "id"}):
              raise ValueError("Unexpected TV command fields")
          keys = request.get("keys")
-@@ -344,17 +348,28 @@
+@@ -344,17 +348,28 @@ class Executor:
              raise ValueError("Invalid TV navigation keys")
          if action == "volume-set" and (type(target_volume) is not int or not 0 <= target_volume <= 1000):
              raise ValueError("Invalid volume")
@@ -74,7 +76,7 @@
                      if not app.get("links"):
                          raise ValueError("App does not accept links")
                      url = valid_url(target.get("url"), target["app"])
-@@ -380,11 +395,29 @@
+@@ -380,11 +395,29 @@ class Executor:
                      return 502, {"outcome": "unconfirmed"}
                  if not before["minVolume"] <= target_volume <= before["maxVolume"]:
                      raise ValueError("Volume outside the device range")
@@ -105,7 +107,7 @@
                  if before["volume"] != target_volume:
                      self.tv.shell(f"cmd media_session volume --stream 3 --set {target_volume}", timeout=6)
                  return self.confirm_audio(action, before, target_volume)
-@@ -395,15 +428,17 @@
+@@ -395,15 +428,17 @@ class Executor:
                  if action in AUDIO:
                      return self.confirm_audio(action, before) if before else (502, {"outcome": "unconfirmed"})
                  return 200, {"outcome": "sent"}
@@ -127,3 +129,15 @@
              if url:
                  command = "am start -W -a android.intent.action.VIEW -d " + shlex.quote(url)
              else:
+@@ -466,8 +501,9 @@ def serve(executor, port, token):
+                     raise ValueError("Invalid TV request length")
+                 self.connection.settimeout(4)
+                 data = json.loads(self.rfile.read(length))
+-                if not isinstance(data, dict) or any(not isinstance(v, str) for k, v in data.items()
+-                                                     if k not in {"keys", "volume"}):
++                field_types = {"keys": list, "volume": int, "muted": bool, "percent": int, "relative": bool}
++                if not isinstance(data, dict) or any(type(value) is not field_types.get(key, str)
++                                                     for key, value in data.items()):
+                     raise ValueError("Expected a typed TV action")
+                 self.respond(*executor.command(data))
+             except (ValueError, TimeoutError):

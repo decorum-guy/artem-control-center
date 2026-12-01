@@ -1,9 +1,15 @@
 """Run against a local copy of the pinned TV Executor after applying native-actions.patch."""
 
 import importlib.util
+import json
+from queue import Queue
+from threading import Thread
 import sys
 import unittest
 from types import ModuleType
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 
 def load_executor(path):
@@ -106,6 +112,70 @@ class NativeExecutorTests(unittest.TestCase):
     def test_busy_does_not_dispatch_or_replay(self):
         with self.executor.command_lock:
             self.assertEqual(self.command("mute-set", muted=True), (409, {"outcome": "busy"}))
+        self.assertEqual(self.tv.effects, [])
+
+
+class NativeExecutorHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.tv = FakeTV()
+        executor = EXECUTOR.Executor(self.tv, {"adb_allowlist": []})
+        executor.monitor = executor.restore_monitor = lambda: None
+        server_type = EXECUTOR.ThreadingHTTPServer
+        ready = Queue()
+
+        def create_server(address, handler):
+            server = server_type(address, handler)
+            ready.put(server)
+            return server
+
+        self.token = "local-http-test-bearer"
+        with patch.object(EXECUTOR, "ThreadingHTTPServer", create_server):
+            self.thread = Thread(target=EXECUTOR.serve, args=(executor, 0, self.token), daemon=True)
+            self.thread.start()
+            self.server = ready.get(timeout=3)
+        self.addCleanup(self.stop_server)
+
+    def stop_server(self):
+        self.server.shutdown()
+        self.thread.join(timeout=3)
+
+    def post(self, **payload):
+        url = f"http://127.0.0.1:{self.server.server_port}/v1/tv/command"
+        request = Request(url, json.dumps(payload).encode(), {
+            "Authorization": "Bearer " + self.token, "Content-Type": "application/json",
+        })
+        try:
+            response = urlopen(request, timeout=3)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.code, json.load(response)
+
+    def test_native_mute_and_volume_over_http(self):
+        for target in (True, False):
+            with self.subTest(muted=target):
+                status, result = self.post(action="mute-set", muted=target)
+                self.assertEqual(status, 200)
+                self.assertIs(result["audio"]["muted"], target)
+        for percent, relative, level in [(50, False, 17), (-10, True, 14), (10, True, 17)]:
+            with self.subTest(percent=percent, relative=relative):
+                status, result = self.post(action="volume-percent", percent=percent, relative=relative)
+                self.assertEqual(status, 200)
+                self.assertEqual(result["audio"]["volume"], level)
+
+    def test_invalid_types_ranges_and_extra_fields_do_not_touch_tv(self):
+        for payload in [
+            {"action": "mute-set", "muted": 1},
+            {"action": "mute-set", "muted": "false"},
+            {"action": "mute-set", "muted": False, "app": "youtube"},
+            {"action": "volume-percent", "percent": True, "relative": False},
+            {"action": "volume-percent", "percent": 5.0, "relative": False},
+            {"action": "volume-percent", "percent": 5, "relative": "false"},
+            {"action": "volume-percent", "percent": -1, "relative": False},
+            {"action": "volume-percent", "percent": 5, "relative": True, "volume": 5},
+        ]:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.post(**payload), (400, {"outcome": "invalid"}))
         self.assertEqual(self.tv.effects, [])
 
 
