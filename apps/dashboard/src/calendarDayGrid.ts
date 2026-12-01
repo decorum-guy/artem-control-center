@@ -1,7 +1,7 @@
 import type { PlanningCalendarEvent } from "@artem/contracts";
 import { calendarDayRangeUtc, DEFAULT_PLANNING_TIME_ZONE } from "./calendarRange";
 
-export const CALENDAR_HOUR_HEIGHT = 88;
+export const CALENDAR_HOUR_HEIGHT = 76;
 const MIN_EVENT_HEIGHT = 48;
 const HOUR_MS = 60 * 60 * 1000;
 

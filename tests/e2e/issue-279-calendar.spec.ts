@@ -213,14 +213,44 @@ test("day grid keeps all-day events visible and opens a timed block in both orie
     expect((await allDay.boundingBox())!.y).toBe(band.y);
     await expect(scrollport.getByText("24:00", { exact: true })).toBeInViewport();
 
-    await scrollport.evaluate((element) => { element.scrollTop = 940; });
     await noHorizontalOverflow(page);
     const block = scrollport.getByRole("button", { name: /Домашние дела/ });
+    await block.scrollIntoViewIfNeeded();
     await expect(block).toBeInViewport();
     await capture(page, testInfo, `day-grid-${width}.png`);
     await block.tap();
     await expect(page.getByTestId("planning-calendar-detail")).toContainText("Домашние дела");
   }
+});
+
+test("today opens at the current-time line, follows the clock and resumes after manual scroll", async ({ page }) => {
+  await fixture(page);
+  await page.goto("/calendar?theme=night");
+  const schedule = page.getByRole("region", { name: /Расписание на сутки/ });
+  const nowLine = schedule.locator(".calendar-day-grid__now");
+  const offset = () => nowLine.evaluate((line) => line.getBoundingClientRect().top - line.closest(".calendar-day-grid")!.getBoundingClientRect().top);
+  const scrollTop = () => schedule.evaluate((element) => element.scrollTop);
+  await expect.poll(offset).toBeCloseTo(24, 0);
+  const initialScroll = await scrollTop();
+
+  await page.clock.fastForward(2 * 60 * 60_000);
+  await expect.poll(scrollTop).toBeGreaterThan(initialScroll + 140);
+  await expect.poll(offset).toBeCloseTo(24, 0);
+
+  await schedule.hover();
+  await page.mouse.wheel(0, -250);
+  await expect.poll(offset).toBeGreaterThan(100);
+  const manualScroll = await scrollTop();
+  await page.clock.fastForward(30 * 60_000);
+  await expect.poll(offset).toBeGreaterThan(200);
+  expect(await scrollTop()).toBe(manualScroll);
+
+  await page.getByRole("button", { name: "Сегодня", exact: true }).tap();
+  await expect.poll(offset).toBeCloseTo(24, 0);
+  await page.mouse.wheel(0, -250);
+  await expect.poll(offset).toBeGreaterThan(100);
+  await page.getByTestId("planning-calendar-refresh").tap();
+  await expect.poll(offset).toBeCloseTo(24, 0);
 });
 
 test("day arrows stay above full-width dates and the schedule fills the viewport independently of the month", async ({ page }, testInfo) => {
