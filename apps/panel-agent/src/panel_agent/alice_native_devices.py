@@ -20,8 +20,9 @@ from .tv_voice import CAPABILITY as TV_CAPABILITY
 COMMAND_EVENT = "artem_panel_native_command"
 RESULT_EVENT = "artem_panel_native_result"
 STATE_EVENT = "artem_panel_native_state"
-ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "youtube-start", "vpn-connect", "asus-wake"}
+ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "volume-steps", "youtube-start", "vpn-connect", "asus-wake"}
 DEFERRED_ACTIONS = {"vpn-connect", "asus-wake"}
+VOLUME_ACTIONS = {"volume-percent", "volume-steps"}
 ID = re.compile(r"[0-9a-f]{32}\Z")
 LOGGER = logging.getLogger(__name__)
 
@@ -65,6 +66,7 @@ def tv_state(status: dict[str, Any]) -> dict[str, Any]:
         "tv_online": online,
         "screen": screen if online and screen in ("on", "off") else None,
         "volume_percent": round((volume - minimum) * 100 / (maximum - minimum), 4) if has_volume else None,
+        "volume_steps_supported": has_volume and controls.get("nativeVolumeSteps") is True,
         "muted": status.get("muted") if online and type(status.get("muted")) is bool else None,
         "youtube_available": online and has_youtube,
         "vpn_available": online and controls.get("connectHapp") is True,
@@ -83,6 +85,7 @@ class AliceNativeDevices:
         self.enabled, self.subscribed, self.publish, self.clock = enabled, subscribed, publish, clock
         self._monitor: asyncio.Task | None = None
         self._jobs: dict[str, asyncio.Task] = {}
+        self._volume_reports: set[asyncio.Task] = set()
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._closed = False
 
@@ -98,7 +101,9 @@ class AliceNativeDevices:
         if request_id in self._seen:
             return
         running = self._jobs.get(group)
-        busy = running is not None and not running.done()
+        busy = running is not None and not running.done() and running not in self._volume_reports
+        if action in VOLUME_ACTIONS and len(self._volume_reports) >= 16:
+            busy = True
         # Bound in-flight publications even if an authenticated HA client floods the bus.
         self._seen[request_id] = None
         if len(self._seen) > 256:
@@ -196,9 +201,19 @@ class AliceNativeDevices:
         except Exception:
             LOGGER.warning("Native Alice device command failed", exc_info=False)
         LOGGER.info("Native Alice route %s %s", action, outcome)
-        await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": outcome})
-        if action in DEFERRED_ACTIONS and not busy and not self._closed:
-            await self._publish_state()
+        # HA may receive the correlated event before the publication request returns.
+        # Audio verification is complete, so the next batch can use the physical lock.
+        task = asyncio.current_task()
+        if not busy and action in VOLUME_ACTIONS:
+            self._volume_reports.add(task)
+        try:
+            await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": outcome})
+            if not busy and not self._closed and (
+                action in DEFERRED_ACTIONS or action in VOLUME_ACTIONS and outcome == "confirmed"
+            ):
+                await self._publish_state()
+        finally:
+            self._volume_reports.discard(task)
 
     async def _publish(self, kind: str, payload: dict[str, Any]) -> None:
         try:
@@ -234,4 +249,4 @@ class AliceNativeDevices:
         if self._monitor is not None:
             self._monitor.cancel()
             await asyncio.gather(self._monitor, return_exceptions=True)
-        await asyncio.gather(*self._jobs.values(), return_exceptions=True)
+        await asyncio.gather(*self._jobs.values(), *self._volume_reports, return_exceptions=True)

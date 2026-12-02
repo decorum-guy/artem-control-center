@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -47,10 +47,12 @@ class NativeTVCommand(BaseModel):
     """Internal executor commands, separate from the browser and phone contract."""
 
     model_config = ConfigDict(extra="forbid")
-    action: Literal["screen-on", "screen-off", "youtube-start", "vpn-connect", "vpn-start", "mute-set", "volume-percent"]
+    action: Literal["screen-on", "screen-off", "youtube-start", "vpn-connect", "vpn-start", "mute-set",
+                    "volume-percent", "volume-steps"]
     muted: bool | None = Field(None, strict=True)
     percent: int | None = Field(None, strict=True, ge=-100, le=100)
     relative: bool | None = Field(None, strict=True)
+    steps: list[Annotated[int, Field(strict=True, ge=-100, le=100)]] | None = Field(None, min_length=1, max_length=16)
     request_id: str | None = Field(None, strict=True, pattern=r"^[0-9a-f]{32}$")
 
     @model_validator(mode="after")
@@ -59,6 +61,8 @@ class NativeTVCommand(BaseModel):
             raise ValueError("Invalid VPN receipt ID")
         if (self.action == "mute-set") != (self.muted is not None):
             raise ValueError("Mute requires a target boolean")
+        if (self.action == "volume-steps") != (self.steps is not None):
+            raise ValueError("Invalid relative volume steps")
         if self.action == "volume-percent":
             if self.relative is None or self.percent is None or (not self.relative and self.percent < 0):
                 raise ValueError("Invalid volume percentage")

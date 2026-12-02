@@ -6,12 +6,15 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import yaml
+from aiohttp import WSMessage, WSMsgType
 from homeassistant.core import Context
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
 
 from custom_components.artem_native_devices import DOMAIN
 from custom_components.artem_native_devices.native_gateway import COMMAND_EVENT, RESULT_EVENT, STATE_EVENT
+from custom_components.yandex_smart_home.cloud import CloudManager
+from custom_components.yandex_smart_home.config_schema import ENTITY_SCHEMA
 from custom_components.yandex_smart_home.device import Device
 from custom_components.yandex_smart_home.handlers import async_devices_action
 from custom_components.yandex_smart_home.helpers import RequestData, SmartHomePlatform
@@ -137,3 +140,80 @@ async def test_native_launch_acceptance_and_report(hass_platform, monkeypatch):
             release.set()
             remove()
             await notifier.async_unload()
+
+
+async def test_cloud_volume_frames_wait_for_confirmed_ordered_batches(hass_platform, config_entry_cloud):
+    hass = hass_platform
+    entity = "media_player.artem_native_tv"
+    config = yaml.safe_load(Path(__file__).with_name("artem-native-yandex.yaml").read_text())
+    entry = MockConfigEntryData(hass, config_entry_cloud, entity_config={
+        entity: ENTITY_SCHEMA(config["yandex_smart_home"]["entity_config"][entity]),
+    }, entity_filter=generate_entity_filter(include_entity_globs=[entity]))
+    assert await async_setup_component(hass, DOMAIN, {DOMAIN: {}})
+    await hass.async_block_till_done()
+    hass.bus.async_fire(STATE_EVENT, {
+        "observed_at": datetime.now(timezone.utc).isoformat(), "tv_online": True, "tv_writable": True,
+        "screen": "on", "volume_percent": 20, "volume_steps_supported": True,
+    })
+    await hass.async_block_till_done()
+    frames, replies, commands = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+
+    class Socket:
+        closed = False
+        close_code = None
+
+        async def __aiter__(self):
+            while (frame := await frames.get()) is not None:
+                yield WSMessage(WSMsgType.TEXT, json.dumps(frame), "")
+            self.closed = True
+
+        async def send_str(self, response):
+            replies.put_nowait(json.loads(response))
+
+    async def record(event):
+        commands.put_nowait(event.data)
+
+    def press(key, step):
+        capability = {"type": "devices.capabilities.range", "state": {"instance": "volume", "relative": True, "value": step}}
+        message = {"payload": {"devices": [{"id": entity, "capabilities": [capability]}]}}
+        frames.put_nowait({"request_id": key, "platform": "yandex", "action": "/user/devices/action",
+                           "message": json.dumps(message)})
+
+    remove = hass.bus.async_listen(COMMAND_EVENT, record)
+    manager = CloudManager(hass, entry)
+    manager._session = AsyncMock()
+    manager._session.ws_connect.return_value = Socket()
+    connection = asyncio.create_task(manager.async_connect())
+    try:
+        for index, steps in enumerate(([1, 1, 1, 1], [-1, -1, -1, -1], [1, -1, 1, -1])):
+            keys = [f"press-{index}-{i}" for i in range(len(steps))]
+            press(keys[0], steps[0])
+            one = await asyncio.wait_for(commands.get(), 1)
+            press(keys[0], steps[0])  # Same request ID while in flight.
+            for key, step in zip(keys[1:], steps[1:]):
+                press(key, step)
+            async with asyncio.timeout(1):
+                while len(hass.data[DOMAIN].volume_waiting) != len(steps) - 1:
+                    await asyncio.sleep(.001)
+            assert one["percent"] == steps[0] and one["relative"] is True and replies.empty()
+            hass.bus.async_fire(RESULT_EVENT, {"request_id": one["request_id"], "outcome": "confirmed"})
+            batch = await asyncio.wait_for(commands.get(), 1)
+            assert batch["action"] == "volume-steps" and batch["steps"] == steps[1:]
+            first = await asyncio.wait_for(replies.get(), 1)
+            assert first["request_id"] == keys[0] and replies.empty()
+            hass.bus.async_fire(RESULT_EVENT, {"request_id": batch["request_id"], "outcome": "confirmed"})
+            results = [first] + [await asyncio.wait_for(replies.get(), 1) for _ in steps[1:]]
+            assert {r["request_id"] for r in results} == set(keys)
+            assert all(r["payload"]["devices"][0]["capabilities"][0]["state"]["action_result"]["status"] == "DONE"
+                       for r in results)
+            press(keys[0], steps[0])  # A redelivery after completion returns the original receipt.
+            assert await asyncio.wait_for(replies.get(), 1) == first
+            press(keys[0], -steps[0])
+            conflict = await asyncio.wait_for(replies.get(), 1)
+            assert conflict["payload"]["devices"][0]["action_result"]["error_code"] == "INVALID_ACTION"
+            assert commands.empty()
+    finally:
+        remove()
+        hass.data[DOMAIN].close()
+        frames.put_nowait(None)
+        await asyncio.wait_for(connection, 5)

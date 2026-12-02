@@ -1,0 +1,71 @@
+diff --git a/custom_components/yandex_smart_home/cloud.py b/custom_components/yandex_smart_home/cloud.py
+index bb2ecea..94acf36 100644
+--- a/custom_components/yandex_smart_home/cloud.py
++++ b/custom_components/yandex_smart_home/cloud.py
+@@ -2,7 +2,9 @@
+
+ from __future__ import annotations
+
++from collections import OrderedDict
+ from collections.abc import AsyncIterable
++from contextlib import AsyncExitStack
+ from datetime import datetime, timedelta
+ import logging
+ from typing import TYPE_CHECKING, Any, cast
+@@ -67,6 +69,7 @@ class CloudManager:
+         self._ws: ClientWebSocketResponse | None = None
+         self._ws_reconnect_delay = DEFAULT_RECONNECTION_DELAY
+         self._ws_active = True
++        self._volume_receipts = OrderedDict()
+         self._unsub_connect: CALLBACK_TYPE | None = None
+
+         self._url = f"{BASE_API_URL}/connect"
+@@ -90,9 +93,13 @@ class CloudManager:
+             self._last_connection_at = dt.utcnow()
+             ir.async_delete_issue(self._hass, DOMAIN, ISSUE_ID_RECONNECTING_TOO_FAST)
+
+-            async for msg in cast(AsyncIterable[WSMessage], self._ws):
+-                if msg.type == WSMsgType.TEXT:
+-                    await self._on_message(msg)
++            async with AsyncExitStack() as stack:
++                dispatch = None
++                async for msg in cast(AsyncIterable[WSMessage], self._ws):
++                    if msg.type == WSMsgType.TEXT:
++                        if dispatch is None and (hook := self._hass.data.get("artem_native_devices.volume_messages")):
++                            dispatch = await stack.enter_async_context(hook(self._ws, self._volume_receipts))
++                        await self._on_message(msg, dispatch)
+
+             _LOGGER.debug(f"Disconnected: {self._ws.close_code}")
+             if self._ws.close_code is not None:
+@@ -114,7 +121,7 @@ class CloudManager:
+             self._unsub_connect()
+             self._unsub_connect = None
+
+-    async def _on_message(self, message: WSMessage) -> None:
++    async def _on_message(self, message: WSMessage, dispatch=None) -> None:
+         """Handle incoming request from the cloud."""
+         request = CloudRequest.model_validate_json(message.data)
+         _LOGGER.debug(f"Request: {request.action} (message: {request.message})")
+@@ -127,12 +134,17 @@ class CloudManager:
+             request_id=request.request_id,
+         )
+
+-        result = await handlers.async_handle_request(self._hass, data, request.action, request.message)
+-        response = result.as_json()
+-        _LOGGER.debug(f"Response: {response}")
++        async def respond() -> str:
++            result = await handlers.async_handle_request(self._hass, data, request.action, request.message)
++            response = result.as_json()
++            _LOGGER.debug(f"Response: {response}")
++            return response
+
+-        assert self._ws is not None
+-        await self._ws.send_str(response)
++        if dispatch is not None:
++            await dispatch(request, respond)
++        else:
++            assert self._ws is not None
++            await self._ws.send_str(await respond())
+
+     def _try_reconnect(self) -> None:
+         """Schedule reconnection to the cloud."""
