@@ -371,6 +371,25 @@ def test_queue_deadline_drops_only_unsent_presses(gateway_module, monkeypatch):
     asyncio.run(check())
 
 
+@pytest.mark.skipif(not hasattr(asyncio, "eager_task_factory"), reason="Eager tasks require Python 3.12")
+def test_immediate_executor_refusal_releases_the_volume_worker(gateway_module):
+    async def check():
+        gateway = online_volume_gateway(gateway_module, asyncio.Queue())
+        gateway.fire = lambda payload: gateway.result({"request_id": payload["request_id"], "outcome": "blocked"})
+        loop = asyncio.get_running_loop()
+        original_factory = loop.get_task_factory()
+        loop.set_task_factory(asyncio.eager_task_factory)
+        try:
+            for _ in range(2):
+                with pytest.raises(gateway_module.NativeDeviceError, match="blocked"):
+                    await gateway.execute("volume-percent", percent=1, relative=True)
+                assert gateway.volume_worker is None
+        finally:
+            loop.set_task_factory(original_factory)
+            gateway.close()
+    asyncio.run(check())
+
+
 def test_next_volume_request_can_arrive_during_previous_http_result_publication():
     async def check():
         h = Harness()

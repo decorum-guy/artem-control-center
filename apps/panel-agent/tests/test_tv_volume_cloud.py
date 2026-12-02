@@ -80,3 +80,22 @@ def test_absolute_command_observes_previous_relative_result():
             await asyncio.wait_for(barrier, 1)
         assert [call.args[0] for call in socket.send_str.await_args_list] == ["relative-result", "absolute-result"]
     asyncio.run(check())
+
+
+@pytest.mark.skipif(not hasattr(asyncio, "eager_task_factory"), reason="Eager tasks require Python 3.12")
+def test_immediate_cloud_responses_release_capacity_with_eager_tasks():
+    async def check():
+        socket = SimpleNamespace(closed=False, send_str=AsyncMock())
+        loop = asyncio.get_running_loop()
+        original_factory = loop.get_task_factory()
+        loop.set_task_factory(asyncio.eager_task_factory)
+        try:
+            async with cloud.volume_messages(socket, OrderedDict()) as dispatch:
+                for index in range(cloud.MAX_IN_FLIGHT + 2):
+                    response = AsyncMock(return_value="confirmed")
+                    await dispatch(request(str(index)), response)
+                    response.assert_awaited_once()
+            assert all(call.args == ("confirmed",) for call in socket.send_str.await_args_list)
+        finally:
+            loop.set_task_factory(original_factory)
+    asyncio.run(check())

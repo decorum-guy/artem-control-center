@@ -154,7 +154,8 @@ class NativeGateway:
         future = loop.create_future()
         self.volume_waiting.append((percent, loop.time(), future))
         if self.volume_worker is None:
-            self.volume_worker = loop.create_task(self._drain_volume())
+            worker = loop.create_task(self._drain_volume())
+            self.volume_worker = None if worker.done() else worker
         try:
             outcome = await asyncio.wait_for(future, self.timeout)
         except TimeoutError as exc:

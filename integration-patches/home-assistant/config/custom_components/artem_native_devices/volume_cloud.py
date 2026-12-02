@@ -69,20 +69,24 @@ async def volume_messages(socket, receipts):
                 return
 
             # Disconnection can interrupt a request after Android has applied it.
-            remember(key, step, error_response(key, "INTERNAL_ERROR"))
+            unknown = error_response(key, "INTERNAL_ERROR")
+            remember(key, step, unknown)
 
             async def finish():
+                response = unknown
                 try:
                     if socket.closed:
                         return
                     response = await respond()
-                    remember(key, step, response)
                     if not socket.closed:
                         await socket.send_str(response)
                 finally:
+                    remember(key, step, response)
                     active.pop(key, None)
 
-            active[key] = (step, tasks.create_task(finish()))
+            task = tasks.create_task(finish())
+            if not task.done():
+                active[key] = (step, task)
 
         try:
             yield dispatch
