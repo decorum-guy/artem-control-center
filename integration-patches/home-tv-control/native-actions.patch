@@ -1,8 +1,8 @@
 diff --git a/scripts/tv_executor.py b/scripts/tv_executor.py
-index 1653043..9e258e2 100644
+index 1653043..cc2479a 100644
 --- a/scripts/tv_executor.py
 +++ b/scripts/tv_executor.py
-@@ -26,10 +26,11 @@ APPS = {
+@@ -26,10 +26,14 @@ APPS = {
                  "standard_launcher": True},
  }
  ACTIONS = {*KEYS, "screen-on", "screen-off", "open-app", "open-link", "saved",
@@ -13,10 +13,13 @@ index 1653043..9e258e2 100644
  NAVIGATION = KEYS.keys() - AUDIO
  MAX_NAVIGATION_KEYS = 8
 +STATE_TTL = 16
++# Python 3.12 on Windows uses 15.6 ms ticks for monotonic(). Closely spaced
++# observations need the higher resolution of QueryPerformanceCounter.
++observation_time = time.perf_counter
  LOG = logging.getLogger(__name__)
  OPERATION_ERRORS = (ControlError, OSError, ValueError)
 
-@@ -111,6 +112,9 @@ class Executor:
+@@ -111,6 +115,9 @@ class Executor:
      def __init__(self, tv, config):
          self.tv = tv
          self.command_lock = Lock()
@@ -26,7 +29,7 @@ index 1653043..9e258e2 100644
          self.state_lock = Lock()
          self.state = {"availability": "connecting"}
          self.checked = 0
-@@ -130,8 +134,16 @@ class Executor:
+@@ -130,8 +137,16 @@ class Executor:
                  raise ValueError("Saved links require a link-enabled app")
              valid_url(target["url"], target["app"])
 
@@ -43,12 +46,21 @@ index 1653043..9e258e2 100644
              if started >= self.checked:
                  before = (self.state.get("availability"), self.state.get("connection"))
                  after = (state.get("availability"), state.get("connection"))
-@@ -266,7 +278,11 @@ class Executor:
+@@ -156,7 +171,7 @@ class Executor:
+         return state
+
+     def refresh(self):
+-        started = time.monotonic()
++        started = observation_time()
+         try:
+             self.tv.connect()
+         except DeviceUnavailable:
+@@ -266,7 +281,11 @@ class Executor:
 
      def status(self):
          with self.state_lock:
 -            state = self.state if time.monotonic() - self.checked < 16 else {"availability": "connecting"}
-+            now = time.monotonic()
++            now = observation_time()
 +            state = dict(self.state) if now - self.checked < STATE_TTL else {"availability": "connecting"}
 +            native_vpn = self.native_vpn
 +            if state.get("availability") == "online":
@@ -56,7 +68,7 @@ index 1653043..9e258e2 100644
          policy_result = self.policy_result if state.get("boot") == self.boot and self.boot else "unknown"
          guard_result = (self.guard_result if state.get("boot") == self.boot and self.boot else "unknown")
          state = {**state, "maintenance": {
-@@ -277,7 +293,7 @@ class Executor:
+@@ -277,7 +296,7 @@ class Executor:
                   "settled": "not-needed"}.get(self.happ_launch, "unknown")
                  if state.get("boot") == self.boot and self.boot else "unknown",
          }}
@@ -65,7 +77,7 @@ index 1653043..9e258e2 100644
                  "apps": [{"id": k, "label": v["label"], "links": bool(v.get("links"))}
                                     for k, v in self.apps.items()],
                  "saved": [{"id": k, "label": v["label"]} for k, v in self.saved.items()],
-@@ -288,7 +304,9 @@ class Executor:
+@@ -288,7 +307,9 @@ class Executor:
              observed = self.read_audio()
              if action == "mute":
                  confirmed = before["muted"] is not None and observed["muted"] is not None and before["muted"] != observed["muted"]
@@ -76,7 +88,13 @@ index 1653043..9e258e2 100644
                  confirmed = observed["volume"] == target
              else:
                  old, new = before["volume"], observed["volume"]
-@@ -302,13 +320,49 @@ class Executor:
+@@ -297,18 +318,54 @@ class Executor:
+                 with self.state_lock:
+                     if self.state.get("availability") == "online":
+                         self.state = {**self.state, **observed}
+-                        self.checked = time.monotonic()
++                        self.checked = observation_time()
+                 return 200, {"outcome": "confirmed", "audio": observed}
              time.sleep(0.15)
          return 502, {"outcome": "unconfirmed"}
 
@@ -114,7 +132,7 @@ index 1653043..9e258e2 100644
      def connect_happ(self):
          def vpn_ready():
 -            return self.tv.shell(
-+            started = time.monotonic()
++            started = observation_time()
 +            raw = self.tv.shell(
                  "dumpsys connectivity | awk '/NetworkAgentInfo/ && /\\[type: VPN/ && "
                  "/CONNECTED\\/CONNECTED/ {found=1} END {print found ? \"yes\" : \"no\"}'",
@@ -128,7 +146,7 @@ index 1653043..9e258e2 100644
 
          if vpn_ready():
              return 200, {"outcome": "vpn-already-connected"}
-@@ -330,13 +384,55 @@ class Executor:
+@@ -330,13 +387,55 @@ class Executor:
              time.sleep(0.65)
          return 502, {"outcome": "unconfirmed"}
 
@@ -185,7 +203,7 @@ index 1653043..9e258e2 100644
          keys = request.get("keys")
          target_volume = request.get("volume")
          if action == "navigate" and (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_NAVIGATION_KEYS or
-@@ -344,17 +440,28 @@ class Executor:
+@@ -344,23 +443,34 @@ class Executor:
              raise ValueError("Invalid TV navigation keys")
          if action == "volume-set" and (type(target_volume) is not int or not 0 <= target_volume <= 1000):
              raise ValueError("Invalid volume")
@@ -217,7 +235,14 @@ index 1653043..9e258e2 100644
                      if not app.get("links"):
                          raise ValueError("App does not accept links")
                      url = valid_url(target.get("url"), target["app"])
-@@ -380,11 +487,29 @@ class Executor:
+             with self.state_lock:
+                 verified_batch = (action == "navigate" and self.state.get("availability") == "online" and
+-                                  self.state.get("boot") and time.monotonic() - self.checked < 9)
++                                  self.state.get("boot") and observation_time() - self.checked < 9)
+             if not verified_batch:
+                 self.tv.connect()
+             if action in {"open-app", "open-link", "saved"} and target["app"] == "vk-video":
+@@ -380,11 +490,29 @@ class Executor:
                      return 502, {"outcome": "unconfirmed"}
                  if not before["minVolume"] <= target_volume <= before["maxVolume"]:
                      raise ValueError("Volume outside the device range")
@@ -248,7 +273,7 @@ index 1653043..9e258e2 100644
                  if before["volume"] != target_volume:
                      self.tv.shell(f"cmd media_session volume --stream 3 --set {target_volume}", timeout=6)
                  return self.confirm_audio(action, before, target_volume)
-@@ -395,14 +520,17 @@ class Executor:
+@@ -395,14 +523,17 @@ class Executor:
                  if action in AUDIO:
                      return self.confirm_audio(action, before) if before else (502, {"outcome": "unconfirmed"})
                  return 200, {"outcome": "sent"}
@@ -260,8 +285,9 @@ index 1653043..9e258e2 100644
                  with self.state_lock:
                      self.state = {**self.state, "availability": "online", "screen": raw["screen"],
                                    "wakefulness": raw["wakefulness"]}
-                     self.checked = time.monotonic()
+-                    self.checked = time.monotonic()
 -                if raw["screen"] != action.removeprefix("screen-"):
++                    self.checked = observation_time()
 +                if raw["screen"] != screen_action.removeprefix("screen-"):
                      return 502, {"outcome": "unconfirmed"}
 +                if action == "youtube-start":
@@ -269,7 +295,7 @@ index 1653043..9e258e2 100644
                  return 200, {"outcome": "confirmed", "screen": raw["screen"]}
              if url:
                  command = "am start -W -a android.intent.action.VIEW -d " + shlex.quote(url)
-@@ -466,8 +594,9 @@ def serve(executor, port, token):
+@@ -466,8 +597,9 @@ def serve(executor, port, token):
                      raise ValueError("Invalid TV request length")
                  self.connection.settimeout(4)
                  data = json.loads(self.rfile.read(length))

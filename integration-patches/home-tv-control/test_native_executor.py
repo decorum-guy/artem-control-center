@@ -4,10 +4,10 @@ import importlib.util
 import json
 from queue import Queue
 from threading import Event, Thread
-from time import monotonic, sleep
+from time import monotonic, perf_counter, sleep
 import sys
 import unittest
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -249,7 +249,7 @@ class NativeExecutorHttpTests(unittest.TestCase):
         self.assertEqual(sum("android.intent.action.VIEW" in cmd for cmd in self.tv.effects), 1)
 
     def test_native_vpn_http_reserves_executor_before_returning_and_reports_late(self):
-        self.executor.publish({"availability": "online", "vpn": False}, monotonic())
+        self.executor.publish({"availability": "online", "vpn": False}, perf_counter())
         release = Event()
         connect_happ = self.executor.connect_happ
 
@@ -279,10 +279,40 @@ class NativeExecutorHttpTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_stalled_vpn_poll_inside_one_windows_tick_cannot_undo_newer_observation(self):
+        # Simulate the coarse clock on the installed Windows Python. A full poll
+        # has already read False when the separate command observes a connection.
+        one_tick = SimpleNamespace(monotonic=lambda: 400.0, sleep=sleep, perf_counter=perf_counter)
+        captured, release = Event(), Event()
+        original_snapshot = self.tv.snapshot
+
+        def stalled_snapshot(action=None, payload=None):
+            snapshot = original_snapshot(action, payload)
+            captured.set()
+            release.wait(5)
+            return snapshot
+
+        with patch.object(EXECUTOR, "time", one_tick):
+            self.executor.refresh()
+            with patch.object(self.tv, "snapshot", stalled_snapshot):
+                poll = Thread(target=self.executor.refresh)
+                poll.start()
+                try:
+                    self.assertTrue(captured.wait(2))
+                    self.assertEqual(self.post(action="vpn-connect"), (200, {"outcome": "vpn-connected"}))
+                finally:
+                    release.set()
+                    poll.join(2)
+                self.assertFalse(poll.is_alive())
+            self.assertIs(self.status()["vpn"], True)
+            self.tv.vpn = False
+            self.executor.refresh()
+            self.assertIs(self.status()["vpn"], False)
+
     def test_native_vpn_survives_partial_commands_until_android_reports_disconnection(self):
         self.executor.refresh()
         self.assertIs(self.status()["vpn"], False)
-        earlier_poll = monotonic()
+        earlier_poll = perf_counter()
         request_id = "a" * 32
         self.assertEqual(self.post(action="vpn-start", request_id=request_id),
                          (202, {"outcome": "accepted", "requestId": request_id}))
@@ -309,8 +339,8 @@ class NativeExecutorHttpTests(unittest.TestCase):
 
     def test_screen_confirmation_does_not_extend_vpn_freshness_or_hide_new_poll(self):
         # The monitor started a fresh read before an unrelated screen command.
-        self.executor.publish({"availability": "online", "vpn": True}, monotonic() - 20)
-        poll_started = monotonic()
+        self.executor.publish({"availability": "online", "vpn": True}, perf_counter() - 20)
+        poll_started = perf_counter()
         self.assertEqual(self.post(action="screen-on")[0], 200)
         self.assertEqual(self.status()["availability"], "online")
         self.assertIsNone(self.status().get("vpn"))
