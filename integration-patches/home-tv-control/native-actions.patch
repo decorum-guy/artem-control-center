@@ -1,5 +1,5 @@
 diff --git a/scripts/tv_executor.py b/scripts/tv_executor.py
-index 1653043..106c9b4 100644
+index 1653043..9e258e2 100644
 --- a/scripts/tv_executor.py
 +++ b/scripts/tv_executor.py
 @@ -26,10 +26,11 @@ APPS = {
@@ -76,8 +76,41 @@ index 1653043..106c9b4 100644
                  confirmed = observed["volume"] == target
              else:
                  old, new = before["volume"], observed["volume"]
-@@ -304,11 +322,16 @@ class Executor:
+@@ -302,13 +320,49 @@ class Executor:
+             time.sleep(0.15)
+         return 502, {"outcome": "unconfirmed"}
 
++    def open_native_youtube(self, app):
++        package = app["package"]
++        opened = {"outcome": "app-open", "linkRequested": False,
++                  "linkConfirmed": False, "playbackConfirmed": False}
++
++        def in_focus(timeout):
++            try:
++                focus = self.tv.shell("dumpsys window | grep mCurrentFocus || true", timeout=timeout)
++            except (ControlError, OSError):
++                return False
++            return f" {package}/" in focus
++
++        # Blanking the screen can leave YouTube in focus. The caller has already
++        # verified screen-on under the command lock, including on a repeat.
++        if in_focus(1):
++            return 200, opened
++        category = "LAUNCHER" if app.get("standard_launcher") else "LEANBACK_LAUNCHER"
++        launch = "am start -W -a android.intent.action.MAIN -c android.intent.category." + category
++        try:
++            self.tv.shell(launch + " -p " + package, timeout=12)
++        except (ControlError, OSError):
++            # Android may have received the intent. Only the readback is repeatable.
++            pass
++        deadline = time.monotonic() + 1.4
++        while (remaining := deadline - time.monotonic()) > 0:
++            if in_focus(remaining):
++                return 200, opened
++            time.sleep(min(0.12, max(0, deadline - time.monotonic())))
++        LOG.warning("Native YouTube foreground unconfirmed after a single launch request")
++        return 502, {"outcome": "unconfirmed"}
++
      def connect_happ(self):
          def vpn_ready():
 -            return self.tv.shell(
@@ -95,7 +128,7 @@ index 1653043..106c9b4 100644
 
          if vpn_ready():
              return 200, {"outcome": "vpn-already-connected"}
-@@ -330,13 +353,55 @@ class Executor:
+@@ -330,13 +384,55 @@ class Executor:
              time.sleep(0.65)
          return 502, {"outcome": "unconfirmed"}
 
@@ -152,7 +185,7 @@ index 1653043..106c9b4 100644
          keys = request.get("keys")
          target_volume = request.get("volume")
          if action == "navigate" and (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_NAVIGATION_KEYS or
-@@ -344,17 +409,28 @@ class Executor:
+@@ -344,17 +440,28 @@ class Executor:
              raise ValueError("Invalid TV navigation keys")
          if action == "volume-set" and (type(target_volume) is not int or not 0 <= target_volume <= 1000):
              raise ValueError("Invalid volume")
@@ -184,7 +217,7 @@ index 1653043..106c9b4 100644
                      if not app.get("links"):
                          raise ValueError("App does not accept links")
                      url = valid_url(target.get("url"), target["app"])
-@@ -380,11 +456,29 @@ class Executor:
+@@ -380,11 +487,29 @@ class Executor:
                      return 502, {"outcome": "unconfirmed"}
                  if not before["minVolume"] <= target_volume <= before["maxVolume"]:
                      raise ValueError("Volume outside the device range")
@@ -215,7 +248,7 @@ index 1653043..106c9b4 100644
                  if before["volume"] != target_volume:
                      self.tv.shell(f"cmd media_session volume --stream 3 --set {target_volume}", timeout=6)
                  return self.confirm_audio(action, before, target_volume)
-@@ -395,15 +489,17 @@ class Executor:
+@@ -395,14 +520,17 @@ class Executor:
                  if action in AUDIO:
                      return self.confirm_audio(action, before) if before else (502, {"outcome": "unconfirmed"})
                  return 200, {"outcome": "sent"}
@@ -231,13 +264,12 @@ index 1653043..106c9b4 100644
 -                if raw["screen"] != action.removeprefix("screen-"):
 +                if raw["screen"] != screen_action.removeprefix("screen-"):
                      return 502, {"outcome": "unconfirmed"}
--                return 200, {"outcome": "confirmed", "screen": raw["screen"]}
-+                if action != "youtube-start":
-+                    return 200, {"outcome": "confirmed", "screen": raw["screen"]}
++                if action == "youtube-start":
++                    return self.open_native_youtube(app)
+                 return 200, {"outcome": "confirmed", "screen": raw["screen"]}
              if url:
                  command = "am start -W -a android.intent.action.VIEW -d " + shlex.quote(url)
-             else:
-@@ -466,8 +562,9 @@ def serve(executor, port, token):
+@@ -466,8 +594,9 @@ def serve(executor, port, token):
                      raise ValueError("Invalid TV request length")
                  self.connection.settimeout(4)
                  data = json.loads(self.rfile.read(length))

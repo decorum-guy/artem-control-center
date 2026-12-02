@@ -37,6 +37,7 @@ class FakeTV:
     def __init__(self):
         self.effects = []
         self.screen = "off"
+        self.focus = "fixture.home/Home"
         self.volume = 5
         self.muted = False
         self.vpn = False
@@ -65,9 +66,11 @@ class FakeTV:
         if command.startswith("dumpsys connectivity"):
             return "yes" if self.vpn else "no"
         if command.startswith("dumpsys window"):
-            return "focus com.google.android.youtube.tv/MainActivity"
+            return f"mCurrentFocus=Window{{abc u0 {self.focus}}}"
         self.effects.append(command)
-        if command == "input keyevent KEYCODE_VOLUME_MUTE":
+        if command.startswith("am start") and " -p com.google.android.youtube.tv" in command:
+            self.focus = "com.google.android.youtube.tv/MainActivity"
+        elif command == "input keyevent KEYCODE_VOLUME_MUTE":
             self.muted = not self.muted
         elif command.startswith("cmd media_session volume"):
             self.volume = int(command.rsplit(" ", 1)[-1])
@@ -193,6 +196,57 @@ class NativeExecutorHttpTests(unittest.TestCase):
     def status(self):
         return self.request(Request(f"http://127.0.0.1:{self.server.server_port}/v1/tv/status",
                                     headers={"Authorization": "Bearer " + self.token}))[1]
+
+    def test_native_youtube_preserves_current_app_after_blanking_and_on_repeat(self):
+        self.tv.focus = "com.google.android.youtube.tv/MainActivity"
+        self.assertEqual(self.tv.screen, "off")
+        for _ in range(2):
+            code, result = self.post(action="youtube-start")
+            self.assertEqual((code, result["outcome"], self.tv.screen), (200, "app-open", "on"))
+            self.assertFalse(result["playbackConfirmed"])
+        self.assertEqual(self.tv.effects, ["screen-on", "screen-on"])
+
+    def test_native_youtube_confirms_late_focus_after_lost_launch_reply(self):
+        shell = self.tv.shell
+        focus = iter(["mCurrentFocus=Window{1 u0 fixture.home/Home}", "mCurrentFocus=null",
+                      "mCurrentFocus=Window{2 u0 com.google.android.youtube.tv/MainActivity}"])
+
+        def transitioning(command, *, timeout):
+            if command.startswith("dumpsys window"):
+                return next(focus)
+            result = shell(command, timeout=timeout)
+            if command.startswith("am start"):
+                raise EXECUTOR.ControlError("lost reply after dispatch")
+            return result
+
+        self.tv.shell = transitioning
+        code, result = self.post(action="youtube-start")
+        self.assertEqual((code, result["outcome"]), (200, "app-open"))
+        self.assertEqual(sum(cmd.startswith("am start") for cmd in self.tv.effects), 1)
+
+    def test_native_youtube_requires_exact_observed_focus_even_if_android_accepts(self):
+        shell = self.tv.shell
+
+        def wrong_app(command, *, timeout):
+            if command.startswith("dumpsys window"):
+                return "mCurrentFocus=Window{abc u0 com.google.android.youtube.tv.other/MainActivity}"
+            return shell(command, timeout=timeout)
+
+        self.tv.shell = wrong_app
+        self.assertEqual(self.post(action="youtube-start"), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(sum(cmd.startswith("am start") for cmd in self.tv.effects), 1)
+
+    def test_native_youtube_requires_verified_screen_before_using_focus(self):
+        self.tv.focus = "com.google.android.youtube.tv/MainActivity"
+        with patch.object(self.tv, "snapshot", return_value={"screen": "off", "wakefulness": "Awake"}):
+            self.assertEqual(self.post(action="youtube-start"), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(self.tv.effects, [])
+
+    def test_phone_link_still_dispatches_while_youtube_is_focused(self):
+        self.tv.focus = "com.google.android.youtube.tv/MainActivity"
+        code, result = self.post(action="open-link", app="youtube", url="https://youtu.be/0123456789A")
+        self.assertEqual((code, result["outcome"], result["linkRequested"]), (200, "app-open", True))
+        self.assertEqual(sum("android.intent.action.VIEW" in cmd for cmd in self.tv.effects), 1)
 
     def test_native_vpn_http_reserves_executor_before_returning_and_reports_late(self):
         self.executor.publish({"availability": "online", "vpn": False}, monotonic())
