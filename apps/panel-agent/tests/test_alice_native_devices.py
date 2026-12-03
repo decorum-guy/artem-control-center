@@ -7,9 +7,12 @@ from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import yaml
 
+from panel_agent.home_assistant import HomeAssistantAdapter
+from panel_agent.settings import IntegrationSettings
 from panel_agent.alice_native_devices import (
     COMMAND_EVENT, RESULT_EVENT, STATE_EVENT, AliceNativeDevices, parse_command, tv_state,
 )
@@ -46,6 +49,35 @@ def test_native_payload_has_no_generic_or_shutdown_command(action, params):
     assert parse_command(event(action, **params), NOW) is None
     assert parse_command(event("mute-set", muted=False), NOW)[2].muted is False
     assert parse_command(event("screen-on"), NOW + timedelta(seconds=4)) is None
+
+
+def test_native_reports_share_transport_and_do_not_replay_after_uncertain_post(tmp_path):
+    async def run():
+        paths = []
+        def handle(request):
+            assert request.headers["authorization"] == "Bearer test-token"
+            paths.append(request.url.path)
+            if len(paths) == 2:
+                raise httpx.ReadTimeout("receipt response lost")
+            return httpx.Response(200, json={})
+
+        adapter = HomeAssistantAdapter(
+            IntegrationSettings(ha_url="http://ha.test", ha_token="test-token",
+                                state_cache_path=str(tmp_path / "cache.json")),
+            transport=httpx.MockTransport(handle),
+        )
+        await adapter.publish_native_device_event(STATE_EVENT, {})
+        client = adapter._native_report_client
+        with pytest.raises(httpx.ReadTimeout):
+            await adapter.publish_native_device_event(RESULT_EVENT, {"request_id": "a"*32, "outcome": "accepted"})
+        await adapter.publish_native_device_event(RESULT_EVENT, {"request_id": "a"*32, "outcome": "confirmed"})
+        assert paths == [f"/api/events/{kind}" for kind in (STATE_EVENT, RESULT_EVENT, RESULT_EVENT)]
+        assert adapter._native_report_client is client
+        with pytest.raises(ValueError):
+            await adapter.publish_native_device_event("other", {})
+        await adapter.close()
+        assert client.is_closed and adapter._native_report_client is None
+    asyncio.run(run())
 
 
 def test_tv_observation_preserves_zero_false_and_unknown():

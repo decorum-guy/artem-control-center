@@ -99,11 +99,15 @@ test("independent known likes refresh after a voice result, with honest error an
   await expect(player(page).getByRole("status")).toContainText("В Яндексе лайк уже был поставлен. В YouTube лайк подтверждён.");
   expect(fixture.likeRequests).toEqual([]);
 
+  fixture.likes.yandex = { ...fixture.likes.yandex, state: "checking", lastKnown: "liked" };
+  await wake(page);
+  await expect(heart(page, "yandex")).toHaveAttribute("title", /Ранее лайк подтверждён · обновляем/);
+  await expect(heart(page, "yandex").locator("svg")).toHaveAttribute("fill", "currentColor");
   fixture.likesStatus = 503;
   await wake(page);
-  await expect(heart(page, "yandex")).toHaveAttribute("aria-pressed", "mixed");
-  await expect(heart(page, "yandex")).toHaveAttribute("title", /Ранее лайк подтверждён; сейчас не удалось проверить/);
-  await expect(heart(page, "youtube")).toHaveAttribute("data-like-state", "unknown");
+  await expect(heart(page, "yandex")).toHaveAttribute("aria-pressed", "true");
+  await expect(heart(page, "yandex")).toHaveAttribute("title", /Ранее лайк подтверждён · сейчас не удалось проверить/);
+  await expect(heart(page, "youtube")).toHaveAttribute("data-like-state", "liked");
 
   fixture.likesStatus = 200;
   fixture.likes = { ...fixture.likes, generation: "synthetic-account-two", yandex: { state: "not_liked", checkedAt: null },
@@ -216,6 +220,12 @@ test("overview split heart opens beside its anchor and preserves each rating", a
     await expect(trigger.locator('[data-provider="yandex"]')).toHaveAttribute("data-like-state", ya);
     await expect(trigger.locator('[data-provider="youtube"]')).toHaveAttribute("data-like-state", yt);
   }
+  fixture.likes.yandex = { ...fixture.likes.yandex, state: "checking", lastKnown: "liked" };
+  fixture.likes.youtube = { ...fixture.likes.youtube, state: "unavailable", lastKnown: "not_liked" };
+  await wake(page);
+  await expect(trigger).toHaveAttribute("aria-label", /Ранее лайк подтверждён · обновляем/);
+  await expect(trigger.locator('[data-provider="yandex"] path')).toHaveAttribute("fill", "currentColor");
+  await expect(trigger.locator('[data-provider="youtube"] path')).toHaveAttribute("fill", "none");
   for (const [width, height] of [[1280,720],[720,1280]]) {
     await page.setViewportSize({width,height});
     await trigger.scrollIntoViewIfNeeded();
@@ -234,6 +244,8 @@ test("overview split heart opens beside its anchor and preserves each rating", a
     expect(Math.abs(box.x+box.width-(anchor.x+anchor.width))).toBeLessThan(305);
     await expect(popup.locator(".track-like-targets button")).toHaveCount(2);
     await expect(popup).toContainText("Поставить лайк");
+    await expect(popup).toContainText("Ранее лайка не было · сейчас не удалось проверить");
+    await expect(popup.locator("time").first()).toHaveAttribute("datetime", fixture.likes.yandex.checkedAt!);
     await page.keyboard.press("Escape");
     await expect(popup).toHaveCount(0);
     await expect(trigger).toBeFocused();

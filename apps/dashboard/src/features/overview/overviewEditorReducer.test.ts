@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as shipped from "./overviewFixture";
 import { overviewFoundationLayout } from "./overviewFixture";
 import {
   addOverviewWidget,
@@ -17,6 +18,20 @@ import {
 import { projectOverviewLayout } from "./layoutValidation";
 
 describe("Overview edit reducer", () => {
+  it("uses a supplied layout without constructing the fallback during hydration", () => {
+    const original = makeShippedOverviewDocument(true);
+    const build = vi.spyOn(shipped, "overviewFoundationLayout");
+    try {
+      expect(createOverviewEditorState(original).canonical.items).toEqual(original.items);
+      expect(normalizeOverviewDocument({ items: [] }).items).toEqual([]);
+      expect(build).not.toHaveBeenCalled();
+      expect(normalizeOverviewDocument(null).items).toEqual(original.items);
+      expect(build).toHaveBeenCalledOnce();
+    } finally {
+      build.mockRestore();
+    }
+  });
+
   it("filters retired Quick Actions from an older canonical response", () => {
     const original = makeShippedOverviewDocument(true);
     const retired = { instanceId: "owner.quick", widgetType: "home.quick-actions", visibility: "visible" as const,

@@ -47,8 +47,8 @@ export function OverviewV2Page({
   const [profile, setProfile] = useState<OverviewLayoutProfile>(requestedProfile);
   const [editor, dispatch] = useReducer(
     overviewEditorReducer,
-    makeShippedOverviewDocument(false),
-    createOverviewEditorState
+    undefined,
+    () => createOverviewEditorState(makeShippedOverviewDocument(false))
   );
   const [layoutAvailable, setLayoutAvailable] = useState(false);
   const [layoutLoading, setLayoutLoading] = useState(true);

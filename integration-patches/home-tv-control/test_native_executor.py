@@ -22,6 +22,7 @@ def load_executor(path):
     class DeviceUnavailable(ControlError):
         pass
 
+    module.BOARD = ("fixture-device", "fixture-name", "fixture-board")
     module.ControlError = ControlError
     module.DeviceUnavailable = DeviceUnavailable
     module.HAPP = "fixture.happ"
@@ -56,6 +57,7 @@ class FakeTV:
         self.allow_vpn = True
         self.playback = None
         self.media_actions = 6
+        self.board = ("fixture-device", "fixture-name", "fixture-board")
 
     def connect(self):
         pass
@@ -72,6 +74,9 @@ class FakeTV:
         return {"screen": self.screen, "wakefulness": "awake"}
 
     def shell(self, command, *, timeout):
+        if command.startswith("getprop ro.product.device;") and "dumpsys media_session" in command:
+            media = self.shell(command[command.index("dumpsys media_session"):], timeout=timeout)
+            return "\n".join((*self.board, media))
         if command.startswith("dumpsys media_session"):
             return (media_stack(session_record("fixture.player", "movie", 100, self.playback, self.media_actions))
                     if self.playback is not None else media_stack())
@@ -280,6 +285,51 @@ class NativeExecutorHttpTests(unittest.TestCase):
         self.assertEqual(self.post(action="mute-set", muted=True, request_id=key)[0], 409)
         self.assertEqual(self.post(action="media-play", request_id=key)[0], 409)
         self.assertEqual(self.tv.effects, [])
+
+    def test_board_mismatch_at_admission_never_accepts_a_key(self):
+        self.tv.playback = 3
+        self.executor.refresh()
+        self.tv.board = ("wrong", "fixture-name", "fixture-board")
+        key = "d" * 32
+        code, result = self.post(action="media-pause", request_id=key)
+        self.assertEqual((code, result["outcome"], result["reserved"]), (502, "unconfirmed", False))
+        self.assertEqual(self.receipt(key), (200, result))
+        self.assertEqual(self.tv.effects, [])
+
+    def test_slow_read_of_existing_playback_target_needs_no_key(self):
+        self.tv.playback = 2
+        self.executor.refresh()
+        key = "b" * 32
+        with patch.object(EXECUTOR, "TARGET_PREFLIGHT", 0):
+            code, result = self.post(action="media-pause", request_id=key)
+        self.assertEqual((code, result["outcome"], result["observed"]), (200, "confirmed", True))
+        self.assertEqual(self.receipt(key), (200, result))
+        self.assertEqual(self.tv.effects, [])
+
+    def test_transient_read_error_after_accepted_recovers_without_second_key(self):
+        self.tv.playback = 3
+        self.executor.refresh()
+        shell = self.tv.shell
+        failed = False
+
+        def fail_first_readback(command, *, timeout):
+            nonlocal failed
+            if not failed and self.tv.effects and command.startswith("dumpsys media_session"):
+                failed = True
+                raise EXECUTOR.ControlError("temporary read timeout")
+            return shell(command, timeout=timeout)
+
+        key = "c" * 32
+        with patch.object(self.tv, "shell", fail_first_readback):
+            self.assertEqual(self.post(action="media-pause", request_id=key)[0], 202)
+            until = monotonic() + 2
+            while self.receipt(key)[1]["outcome"] == "running" and monotonic() < until:
+                sleep(.02)
+            result = self.receipt(key)[1]
+        self.assertTrue(failed)
+        self.assertEqual((result["outcome"], result["observed"]), ("confirmed", True))
+        self.assertEqual(self.post(action="media-pause", request_id=key), (200, result))
+        self.assertEqual(self.tv.effects, ["cmd media_session dispatch pause"])
 
     def test_slow_device_check_expires_without_accepting_or_dispatching(self):
         self.executor.refresh()
