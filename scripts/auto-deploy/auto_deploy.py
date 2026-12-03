@@ -357,7 +357,10 @@ def execute_adapter(target, sha, directory):
         with output.open("wb") as stream:
             if os.name != "nt":
                 output.chmod(0o600)
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.DEVNULL)
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
             try:
                 returncode = process.wait(timeout=35 * 60)
             except subprocess.TimeoutExpired:
@@ -621,4 +624,13 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if sys.stdout is None:
+        # Task Scheduler launches pythonw. Keep its bounded, sanitized JSON result
+        # and propagate the same exit code as the interactive console command.
+        result_path = Path(__file__).with_name("last-reconcile.json")
+        temporary = result_path.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream, contextlib.redirect_stdout(stream):
+            exit_code = main()
+        os.replace(temporary, result_path)
+        raise SystemExit(exit_code)
     raise SystemExit(main())
