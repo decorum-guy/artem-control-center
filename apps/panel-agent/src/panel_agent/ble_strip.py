@@ -192,15 +192,18 @@ class BleStripManager:
             "ble_write_uncertain": "Подтверждения отправки команды по Bluetooth нет.",
         }.get(self.last_error, "Samsung ищет ленту по Bluetooth")
         recently_seen = self.available and self.failures > 0
+        first_scan_pending = self.checked_at is None and self.last_error is None
         if recently_seen:
             summary = "Лента недавно была на связи. Samsung проверяет Bluetooth-сигнал."
         return ServiceSnapshot(
             id=SERVICE_ID, title="Лента в спальне", dataContract="home.light-strip.v1",
-            health="healthy" if self.available else "offline", source="cached" if recently_seen else "live" if self.available else "unavailable",
+            health="healthy" if self.available else "stale" if first_scan_pending else "offline",
+            source="cached" if recently_seen else "live" if self.available else "unavailable",
             summary=summary,
             presentation=ServicePresentation(category="home-device", group="Home infrastructure",
                                              overview="quick-control", priority=75, environment="home"),
-            data={"provider": "ble", "available": self.available, "state": "unknown", "lastError": self.last_error, "observedAt": self.checked_at},
+            data={"provider": "ble", "available": self.available, "state": "unknown", "lastError": self.last_error,
+                  "observedAt": self.checked_at, "initialHealthCheckPending": first_scan_pending},
         )
 
 

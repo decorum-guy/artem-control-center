@@ -55,12 +55,14 @@ function diagnosticsStateForPlanningIssue(
   }
 }
 
-function stateForHealth(service: ServiceSnapshot): Extract<DiagnosticsProblemState, "offline" | "degraded" | "stale"> {
+function stateForHealth(service: ServiceSnapshot): Extract<DiagnosticsProblemState, "checking" | "offline" | "degraded" | "stale"> {
+  if ((service.data as Record<string, unknown>)?.initialHealthCheckPending === true) return "checking";
   return service.health === "offline" || service.health === "stale" ? service.health : "degraded";
 }
 
 function stateSummary(subsystem: string, state: DiagnosticsProblemState): string {
   switch (state) {
+    case "checking": return `${subsystem} · ожидаем первую проверку`;
     case "offline": return `${subsystem} недоступен`;
     case "stale": return `${subsystem} показывает устаревшее состояние`;
     case "error": return `${subsystem} сообщил об ошибке`;
@@ -72,14 +74,14 @@ function stateSummary(subsystem: string, state: DiagnosticsProblemState): string
 function problem(
   id: string,
   subsystem: string,
-  state: Extract<DiagnosticsProblemState, "offline" | "degraded" | "stale" | "error">,
+  state: Exclude<DiagnosticsProblemState, "recovered">,
   observedAt: string,
   freshness: string | null = null
 ): DiagnosticsProblem {
   return {
     id,
     subsystem,
-    severity: state === "offline" || state === "error" ? "error" : "warning",
+    severity: state === "checking" ? "info" : state === "offline" || state === "error" ? "error" : "warning",
     state,
     current: true,
     summary: stateSummary(subsystem, state),
@@ -202,6 +204,7 @@ export function currentProblemsForSnapshot(
 
 export function problemStateLabel(state: DiagnosticsProblemState): string {
   switch (state) {
+    case "checking": return "Проверяем";
     case "offline": return "Недоступен";
     case "stale": return "Устарело";
     case "error": return "Ошибка";
@@ -249,6 +252,7 @@ export function problemOwnerSummary(problem: DiagnosticsProblem): string {
 }
 
 export function problemTone(state: DiagnosticsProblemState): StatusTone {
+  if (state === "checking") return "neutral";
   switch (state) {
     case "offline": return "offline";
     case "stale": return "stale";

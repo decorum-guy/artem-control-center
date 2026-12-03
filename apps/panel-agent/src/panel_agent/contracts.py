@@ -117,6 +117,7 @@ class ServiceSnapshot(BaseModel):
 
 
 DiagnosticsProblemState = Literal[
+    "checking",
     "offline",
     "degraded",
     "stale",

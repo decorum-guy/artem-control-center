@@ -12,7 +12,7 @@ import { OperationalStatusSummary, RouteHeader, StatusText, WorkZone } from "../
 import { RogG703DetailControl } from "../../RogG703Controls";
 import { RogPsuControls } from "../../RogPsuControls";
 import { useInterfaceCopy } from "../../interfaceCopy";
-import { diagnosticsProblems, fetchDiagnosticsReport, useDiagnosticsReport } from "../../diagnosticsClient";
+import { diagnosticsOverview, fetchDiagnosticsReport, useDiagnosticsReport } from "../../diagnosticsClient";
 import {
   copyDiagnosticsText,
   diagnosticsFallbackCopyText,
@@ -165,21 +165,21 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
   const subjects = selectSystemServiceSubjects(snapshot.services);
   const { rog, rogPsu, runtime, update, backup, diagnostics } = subjects;
   const relevant = visibleSystemServices(subjects);
-  const attention = diagnosticsProblems(sharedDiagnostics, snapshot);
+  const { problems, attention, checking } = diagnosticsOverview(sharedDiagnostics, snapshot);
   const counts = countHealth(relevant);
-  const aggregateLabel = sharedDiagnostics.status === "checking"
+  const aggregateLabel = checking
     ? "Проверяем состояние"
     : !relevant.length
     ? "Состояние недоступно"
-    : attention!.length
-      ? `Требуют внимания · ${attention!.length}`
+    : attention.length
+      ? `Требуют внимания · ${attention.length}`
       : "В норме";
-  const aggregateTone = sharedDiagnostics.status === "checking"
+  const aggregateTone = checking
     ? "neutral"
     : !relevant.length
     ? "unavailable"
-    : attention!.length
-      ? problemTone(attention![0].state)
+    : attention.length
+      ? problemTone(attention[0].state)
       : "success";
 
   async function ensureReport(): Promise<DiagnosticsReport | null> {
@@ -218,31 +218,31 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
         statusLabel={aggregateLabel}
         tone={aggregateTone}
         detail={relevant.length
-          ? `${attention?.length ?? 0} текущих проблем · ${counts.healthy} системных сервисов в норме`
-          : (attention?.length ?? 0)
-            ? `${attention?.length ?? 0} текущих проблем`
+          ? `${attention.length} текущих проблем · ${counts.healthy} системных сервисов в норме`
+          : attention.length
+            ? `${attention.length} текущих проблем`
             : "Нет подтверждённых системных сервисов"}
-        attention={(attention?.length ?? 0) > 0}
+        attention={attention.length > 0}
         data-testid="system-aggregate-strip"
       />
 
       <section
-        className={`system-problem-surface${(attention?.length ?? 0) ? " system-problem-surface--attention" : ""}`}
+        className={`system-problem-surface${attention.length ? " system-problem-surface--attention" : ""}`}
         data-testid="system-problem-details"
         aria-label="Текущие проблемы"
       >
         <header className="system-problem-surface__header">
           <div>
             <p className="section-kicker">Проблемы и диагностика</p>
-            <h2>{sharedDiagnostics.status === "checking" ? "Проверяем диагностику" : (attention?.length ?? 0) ? `Требуют внимания · ${attention!.length}` : "Все системы в норме"}</h2>
+            <h2>{checking ? "Проверяем диагностику" : attention.length ? `Требуют внимания · ${attention.length}` : "Все системы в норме"}</h2>
           </div>
           <button type="button" onClick={() => void copyReport()} data-testid="copy-diagnostics">
             Скопировать диагностику
           </button>
         </header>
-        {sharedDiagnostics.status === "checking" ? <p className="system-problem-empty" role="status">Проверяем диагностику…</p> : (attention?.length ?? 0) ? (
+        {sharedDiagnostics.status === "checking" ? <p className="system-problem-empty" role="status">Проверяем диагностику…</p> : problems?.length ? (
           <div className="system-problem-list">
-            {attention!.map((item) => <ProblemRow key={item.id} problem={item} onEvidence={setSelectedProblem} />)}
+            {problems.map((item) => <ProblemRow key={item.id} problem={item} onEvidence={setSelectedProblem} />)}
           </div>
         ) : (
           <p className="system-problem-empty">Текущих проблем не обнаружено.</p>
@@ -329,13 +329,13 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
           <dl className="system-details-sheet__facts">
             <div><dt>Системные сервисы</dt><dd>{relevant.length || "не получены"}</dd></div>
             <div><dt>Здоровые</dt><dd>{counts.healthy}</dd></div>
-            <div><dt>Требуют внимания</dt><dd>{attention?.length ?? "проверяем"}</dd></div>
+            <div><dt>Требуют внимания</dt><dd>{checking ? "проверяем" : attention.length}</dd></div>
             <div><dt>ROG</dt><dd>{rog ? healthLabel(rog.health) : "интеграция недоступна"}</dd></div>
             <div><dt>Питание ROG</dt><dd>{rogPsu ? healthLabel(rogPsu.health) : "источник не подключён"}</dd></div>
             <div><dt>Диагностика</dt><dd>{diagnostics.length || "нет"}</dd></div>
             <div><dt>Обновления</dt><dd>{update ? healthLabel(update.health) : "источник не подключён"}</dd></div>
             <div><dt>Backup</dt><dd>{backup ? healthLabel(backup.health) : "источник не подключён"}</dd></div>
-            <div><dt>Проблемы</dt><dd>{attention?.length ?? "проверяем"}</dd></div>
+            <div><dt>Проблемы</dt><dd>{checking ? "проверяем" : attention.length}</dd></div>
           </dl>
         </Sheet>
       )}

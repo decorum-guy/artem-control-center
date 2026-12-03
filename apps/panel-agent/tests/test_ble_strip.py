@@ -191,7 +191,9 @@ def test_presence_probe_does_not_open_a_gatt_connection(monkeypatch):
 def test_missing_advertisement_has_a_specific_incident_and_recovers():
     async def run():
         manager = BleStripManager(TARGET)
+        assert manager.snapshot().health == "stale" and manager.snapshot().data["initialHealthCheckPending"]
         await manager._link(False, ble_strip.StripNotAdvertising())
+        assert manager.snapshot().health == "offline" and not manager.snapshot().data["initialHealthCheckPending"]
         assert manager.snapshot().data["lastError"] == "ble_not_advertising"
         assert "Bluetooth-сигнал" in manager.snapshot().summary
         await manager._link(True)

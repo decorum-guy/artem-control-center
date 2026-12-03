@@ -76,6 +76,13 @@ export function diagnosticsProblems(
   return null;
 }
 
+export function diagnosticsOverview(state: DiagnosticsState, snapshot: Parameters<typeof diagnosticsProblems>[1]) {
+  const problems = diagnosticsProblems(state, snapshot);
+  const attention = problems?.filter(problem => problem.state !== "checking") ?? [];
+  const checking = state.status === "checking" || (Boolean(problems?.length) && !attention.length);
+  return { problems, attention, checking };
+}
+
 export function useDiagnosticsReport(identity: DiagnosticsIdentity): DiagnosticsState {
   const key = identityKey(identity);
   const stableIdentity = useMemo(

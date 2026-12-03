@@ -2,8 +2,8 @@
 import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DiagnosticsReport } from "@artem/contracts";
-import { diagnosticsProblems, fetchDiagnosticsReport, readyDiagnosticsCacheSizeForTests, resetDiagnosticsClientForTests, useDiagnosticsReport, type DiagnosticsIdentity, type DiagnosticsState } from "./diagnosticsClient";
+import type { DiagnosticsReport, ServiceSnapshot } from "@artem/contracts";
+import { diagnosticsOverview, diagnosticsProblems, fetchDiagnosticsReport, readyDiagnosticsCacheSizeForTests, resetDiagnosticsClientForTests, useDiagnosticsReport, type DiagnosticsIdentity, type DiagnosticsState } from "./diagnosticsClient";
 import { emptyPlanningFixture } from "./planningFixtures";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -64,6 +64,19 @@ describe("snapshot-identity-aware diagnostics client", () => {
     expect(diagnosticsProblems({ status: "checking", report: null }, snapshot)).toBeNull();
     expect(diagnosticsProblems({ status: "ready", report: report(101, []) }, snapshot)).toEqual([]);
     expect(diagnosticsProblems({ status: "unavailable", report: null }, snapshot)).toHaveLength(1);
+  });
+
+  it("shows a first probe as checking and keeps an actual outage visible alongside it", () => {
+    const stage: ServiceSnapshot = { id: "avalar.stage.website", title: "AVALAR Stage", enabled: true,
+      dataContract: "service.health.v1", health: "stale", source: "unavailable", summary: "", actions: [],
+      data: { initialHealthCheckPending: true } };
+    const sample = { ...snapshot, services: [stage], planning: null };
+    const first = diagnosticsOverview({ status: "unavailable", report: null }, sample);
+    expect(first).toMatchObject({ checking: true, attention: [], problems: [{ state: "checking", severity: "info" }] });
+    const offline = { ...first.problems![0], id: "service:other", state: "offline" as const, severity: "error" as const };
+    const mixed = diagnosticsOverview({ status: "ready", report: report(101, [...first.problems!, offline]) }, sample);
+    expect(mixed.checking).toBe(false);
+    expect(mixed.attention).toEqual([offline]);
   });
 
   it("retries one stale endpoint response then refuses an older report", async () => {
