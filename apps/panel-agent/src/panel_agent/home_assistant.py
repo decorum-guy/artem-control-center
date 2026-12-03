@@ -97,6 +97,7 @@ class HomeAssistantAdapter:
         self._yandex_scenario_subscribed = False
         self._native_devices_handler: Callable[[dict[str, Any]], None] | None = None
         self._native_devices_subscribed = False
+        self._native_report_client: httpx.AsyncClient | None = None
         self._panel_brightness_handler: Callable[[dict[str, Any]], None] | None = None
         self._panel_brightness_subscribed = False
         self._yandex_intent_handler: YandexIntentHandler | None = None
@@ -137,13 +138,17 @@ class HomeAssistantAdapter:
     async def publish_native_device_event(self, kind: str, report: dict[str, Any]) -> None:
         if kind not in (NATIVE_RESULT, NATIVE_STATE):
             raise ValueError("Unexpected native device event")
-        async with httpx.AsyncClient(
-            base_url=self._settings.ha_url,
-            headers={"Authorization": f"Bearer {self._settings.ha_token}"},
-            timeout=3, follow_redirects=False, trust_env=False, transport=self._transport,
-        ) as client:
-            response = await client.post(f"/api/events/{kind}", json=report)
-            response.raise_for_status()
+        # The regular state report keeps this private connection warm for the
+        # next acceptance receipt. Creating the SSL context blocks the event loop.
+        if self._native_report_client is None:
+            self._native_report_client = httpx.AsyncClient(
+                base_url=self._settings.ha_url,
+                headers={"Authorization": f"Bearer {self._settings.ha_token}"},
+                timeout=3, follow_redirects=False, trust_env=False, transport=self._transport,
+                limits=httpx.Limits(max_connections=4, max_keepalive_connections=2, keepalive_expiry=40),
+            )
+        response = await self._native_report_client.post(f"/api/events/{kind}", json=report)
+        response.raise_for_status()
 
     def set_panel_brightness_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
         self._panel_brightness_handler = handler
@@ -233,6 +238,9 @@ class HomeAssistantAdapter:
             self._stale_task.cancel()
             await asyncio.gather(self._stale_task, return_exceptions=True)
         self._stale_task = None
+        if self._native_report_client is not None:
+            await self._native_report_client.aclose()
+            self._native_report_client = None
 
     async def fetch_initial_snapshot(self) -> None:
         started = self._clock()
