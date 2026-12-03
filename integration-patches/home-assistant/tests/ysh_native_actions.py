@@ -232,11 +232,20 @@ async def test_cloud_volume_frames_wait_for_confirmed_ordered_batches(hass_platf
             press(keys[0], steps[0])
             one = await asyncio.wait_for(commands.get(), 1)
             press(keys[0], steps[0])  # Same request ID while in flight.
+            if index == 1:
+                frames.put_nowait({"request_id": "read-between", "platform": "yandex", "action": "/user/devices/query",
+                                   "message": json.dumps({"devices": [{"id": entity}]})})
             for key, step in zip(keys[1:], steps[1:]):
                 press(key, step)
             async with asyncio.timeout(1):
                 while len(hass.data[DOMAIN].volume_waiting) != len(steps) - 1:
                     await asyncio.sleep(.001)
+            if index == 1:
+                query = await asyncio.wait_for(replies.get(), 1)
+                assert query["request_id"] == "read-between"
+                caps = query["payload"]["devices"][0]["capabilities"]
+                volume, = [c["state"]["value"] for c in caps if c["state"]["instance"] == "volume"]
+                assert volume == hass.states.get(entity).attributes["volume_percent"]
             assert one["percent"] == steps[0] and one["relative"] is True and replies.empty()
             hass.bus.async_fire(RESULT_EVENT, {"request_id": one["request_id"], "outcome": "confirmed"})
             batch = await asyncio.wait_for(commands.get(), 1)
