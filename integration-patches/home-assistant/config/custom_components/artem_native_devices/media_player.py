@@ -1,4 +1,4 @@
-"""Expose only the physical TV screen and audio controls."""
+"""Expose the TV screen, audio controls and observed Android playback."""
 
 from homeassistant.components.media_player import (
     ATTR_MEDIA_VOLUME_MUTED, MediaPlayerDeviceClass, MediaPlayerEntity, MediaPlayerEntityFeature, MediaPlayerState,
@@ -19,8 +19,13 @@ class NativeTelevision(MediaPlayerEntity):
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_should_poll = False
     # Yandex uses custom native range handlers to preserve signed relative requests.
-    _attr_supported_features = (MediaPlayerEntityFeature.TURN_ON | MediaPlayerEntityFeature.TURN_OFF
-                                | MediaPlayerEntityFeature.VOLUME_MUTE)
+    @property
+    def supported_features(self):
+        features = (MediaPlayerEntityFeature.TURN_ON | MediaPlayerEntityFeature.TURN_OFF
+                    | MediaPlayerEntityFeature.VOLUME_MUTE)
+        if self.gateway.snapshot.get("playback_supported"):
+            features |= MediaPlayerEntityFeature.PLAY | MediaPlayerEntityFeature.PAUSE
+        return features
 
     def __init__(self, gateway):
         self.gateway = gateway
@@ -43,7 +48,8 @@ class NativeTelevision(MediaPlayerEntity):
 
     @property
     def extra_state_attributes(self):
-        attributes = {"volume_percent": self.gateway.snapshot.get("volume_percent")}
+        attributes = {"volume_percent": self.gateway.snapshot.get("volume_percent"),
+                      "media_paused": self.gateway.snapshot.get("media_paused")}
         # HA's MediaPlayerEntity omits the audio attributes while off. The
         # executor switches only the display, so audio can still be observed.
         if self.is_volume_muted is not None:
@@ -58,3 +64,9 @@ class NativeTelevision(MediaPlayerEntity):
 
     async def async_mute_volume(self, mute):
         await execute_native(self.gateway, "mute-set", muted=mute)
+
+    async def async_media_pause(self):
+        await execute_native(self.gateway, "media-pause")
+
+    async def async_media_play(self):
+        await execute_native(self.gateway, "media-play")

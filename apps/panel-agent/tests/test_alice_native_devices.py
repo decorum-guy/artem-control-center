@@ -34,6 +34,8 @@ def event(action, key="a", **params):
     ("volume-steps", {"steps": [1], "relative": True}),
     ("volume-steps", {"steps": list(range(17))}),
     ("youtube-start", {"app": "untrusted"}),
+    ("media-play", {"muted": False}),
+    ("media-pause", {"target": "other-player"}),
     ("asus-wake", {"off": True}),
     ("asus-sleep", {}),
 ])
@@ -51,12 +53,23 @@ def test_tv_observation_preserves_zero_false_and_unknown():
     }
     assert tv_state(status) == {
         "tv_online": True, "screen": "off", "volume_percent": 0, "muted": False, "volume_steps_supported": False,
+        "playback_supported": False, "media_paused": None,
         "youtube_available": True, "vpn_available": True, "vpn_connected": False,
     }
     status["availability"] = "offline"
     assert tv_state(status)["screen"] is None
     assert tv_state(status)["muted"] is None
     assert not tv_state({"availability": "online", "screen": "off"})["tv_online"]
+
+
+@pytest.mark.parametrize(("observed", "expected"), [(False, False), (True, True), (None, None), (0, None)])
+def test_playback_observation_requires_an_online_capable_executor(observed, expected):
+    status = {"availability": "online", "controls": {"nativeHome": True, "nativePlayback": True},
+              "mediaPaused": observed, "screen": "off"}
+    assert tv_state(status)["media_paused"] is expected
+    status["availability"] = "offline"
+    assert tv_state(status)["media_paused"] is None
+    assert not tv_state(status)["playback_supported"]
 
 
 class Executor:
@@ -116,6 +129,28 @@ class Harness:
             self.states.append(payload)
         else:
             self.reports.append((kind, payload["outcome"]))
+
+
+@pytest.mark.parametrize(("action", "code", "payload", "outcome"), [
+    ("media-pause", 200, {"outcome": "confirmed", "mediaPaused": True}, "confirmed"),
+    ("media-play", 200, {"outcome": "confirmed", "mediaPaused": False}, "confirmed"),
+    ("media-play", 200, {"outcome": "confirmed", "mediaPaused": True}, "unconfirmed"),
+    ("media-pause", 200, {"outcome": "confirmed", "mediaPaused": 1}, "unconfirmed"),
+    ("media-play", 409, {"outcome": "no-media"}, "no-media"),
+    ("media-play", 409, {"outcome": "unsupported"}, "unsupported"),
+    ("media-play", 503, {"outcome": "offline"}, "offline"),
+])
+def test_playback_uses_target_readback_and_receipt_once(action, code, payload, outcome):
+    async def check():
+        h = Harness()
+        h.tv.response = code, payload
+        h.bridge.handle(event(action))
+        h.bridge.handle(event(action))
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, outcome)]
+        assert h.tv.calls == [{"action": action}]
+        assert len(h.states) == 1
+    asyncio.run(check())
 
 
 def test_only_one_tv_write_for_duplicate_and_busy_requests():

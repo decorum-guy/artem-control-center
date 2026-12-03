@@ -11,6 +11,18 @@ yandex_smart_home:
     media_player.artem_native_tv:
       name: Телевизор
       type: devices.types.media_device.tv
+      custom_toggles:
+        pause:
+          state_entity_id: media_player.artem_native_tv
+          state_attribute: media_paused
+          turn_on:
+            action: media_player.media_pause
+            target:
+              entity_id: media_player.artem_native_tv
+          turn_off:
+            action: media_player.media_play
+            target:
+              entity_id: media_player.artem_native_tv
       custom_ranges:
         volume:
           state_entity_id: media_player.artem_native_tv

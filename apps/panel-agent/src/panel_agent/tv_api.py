@@ -48,7 +48,7 @@ class NativeTVCommand(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     action: Literal["screen-on", "screen-off", "youtube-start", "vpn-connect", "vpn-start", "youtube-launch", "mute-set",
-                    "volume-percent", "volume-steps"]
+                    "volume-percent", "volume-steps", "media-pause", "media-play"]
     muted: bool | None = Field(None, strict=True)
     percent: int | None = Field(None, strict=True, ge=-100, le=100)
     relative: bool | None = Field(None, strict=True)

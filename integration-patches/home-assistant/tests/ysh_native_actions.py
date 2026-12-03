@@ -259,3 +259,61 @@ async def test_cloud_volume_frames_wait_for_confirmed_ordered_batches(hass_platf
         hass.data[DOMAIN].close()
         frames.put_nowait(None)
         await asyncio.wait_for(connection, 5)
+
+
+async def test_tv_pause_on_existing_card_uses_current_android_playback(hass_platform, config_entry_cloud):
+    hass = hass_platform
+    entity = "media_player.artem_native_tv"
+    config = yaml.safe_load(Path(__file__).with_name("artem-native-yandex.yaml").read_text())
+    entry = MockConfigEntryData(hass, config_entry_cloud, entity_config={
+        entity: ENTITY_SCHEMA(config["yandex_smart_home"]["entity_config"][entity]),
+    }, entity_filter=generate_entity_filter(include_entity_globs=[entity]))
+    assert await async_setup_component(hass, DOMAIN, {DOMAIN: {}})
+    await hass.async_block_till_done()
+
+    def observation(paused):
+        hass.bus.async_fire(STATE_EVENT, {
+            "observed_at": datetime.now(timezone.utc).isoformat(), "tv_online": True, "tv_writable": True,
+            "screen": "on", "playback_supported": True, "media_paused": paused,
+        })
+
+    def device():
+        return Device(hass, entry, entity, hass.states.get(entity))
+
+    async def act(paused):
+        request = RequestData(entry, Context(), SmartHomePlatform.YANDEX, "fixture", "fixture")
+        payload = {"payload": {"devices": [{"id": entity, "capabilities": [{
+            "type": "devices.capabilities.toggle", "state": {"instance": "pause", "value": paused},
+        }]}]}}
+        response = await async_devices_action(hass, request, json.dumps(payload))
+        [result] = response.devices
+        return result.capabilities[0].state.action_result if result.capabilities else result.action_result
+
+    observation(None)
+    await hass.async_block_till_done()
+    assert len([c for c in device().get_capabilities() if c.instance == "pause"]) == 1
+    assert {c.state.instance: c.state.value for c in device().query().capabilities}.get("on") is True
+    assert "pause" not in {c.state.instance for c in device().query().capabilities}
+    commands = asyncio.Queue()
+    async def capture(event):
+        commands.put_nowait(event.data)
+    remove = hass.bus.async_listen(COMMAND_EVENT, capture)
+    try:
+        for target, outcome in [(True, "no-media"), (True, "confirmed"), (False, "confirmed")]:
+            job = asyncio.create_task(act(target))
+            command = await asyncio.wait_for(commands.get(), 1)
+            assert command["action"] == ("media-pause" if target else "media-play")
+            assert not job.done()
+            if outcome == "confirmed":
+                observation(target)
+            hass.bus.async_fire(RESULT_EVENT, {"request_id": command["request_id"], "outcome": outcome})
+            result = await asyncio.wait_for(job, 1)
+            assert result.status == ("DONE" if outcome == "confirmed" else "ERROR")
+            await hass.async_block_till_done()
+            values = {c.state.instance: c.state.value for c in device().query().capabilities}
+            assert values["on"] is True
+            assert values.get("pause") is (target if outcome == "confirmed" else None)
+        assert commands.empty()
+    finally:
+        remove()
+        hass.data[DOMAIN].close()

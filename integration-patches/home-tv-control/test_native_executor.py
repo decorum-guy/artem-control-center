@@ -33,6 +33,17 @@ def load_executor(path):
     return executor
 
 
+def session_record(package, tag, uid, state=3, actions=514, *, active=True):
+    return (f"  {tag} {package}/{tag} (userId=0)\n"
+            f"    ownerPid=80, ownerUid={uid}, userId=0\n    active={str(active).lower()}\n"
+            f"    state=PlaybackState {{state={state}, actions={actions}\n")
+
+
+def media_stack(*sessions):
+    return ("Media button session is fixture.player/movie (userId=0)\n"
+            f"Sessions Stack - have {len(sessions)} sessions:\n" + "".join(sessions))
+
+
 class FakeTV:
     def __init__(self):
         self.effects = []
@@ -43,6 +54,7 @@ class FakeTV:
         self.vpn = False
         self.audio_unavailable = False
         self.allow_vpn = True
+        self.playback = None
 
     def connect(self):
         pass
@@ -59,6 +71,9 @@ class FakeTV:
         return {"screen": self.screen, "wakefulness": "awake"}
 
     def shell(self, command, *, timeout):
+        if command.startswith("dumpsys media_session"):
+            return (media_stack(session_record("fixture.player", "movie", 100, self.playback))
+                    if self.playback is not None else media_stack())
         if command.startswith("dumpsys audio"):
             if self.audio_unavailable:
                 return "audio unreadable"
@@ -68,6 +83,8 @@ class FakeTV:
         if command.startswith("dumpsys window"):
             return f"mCurrentFocus=Window{{abc u0 {self.focus}}}"
         self.effects.append(command)
+        if "cmd media_session dispatch" in command:
+            self.playback = 2 if command.endswith(" pause") else 3
         if command.startswith("am start") and " -p com.google.android.youtube.tv" in command:
             self.focus = "com.google.android.youtube.tv/MainActivity"
         elif command == "input keyevent KEYCODE_VOLUME_MUTE":
@@ -86,6 +103,50 @@ class NativeExecutorTests(unittest.TestCase):
 
     def command(self, action, **params):
         return self.executor.command({"action": action, **params})
+
+    def test_only_readable_active_default_player_with_unique_tag_is_selected(self):
+        default = session_record("fixture.player", "movie", 100)
+        self.assertIs(EXECUTOR.active_media(media_stack(default)).paused, False)
+        for records in [[], [session_record("fixture.player", "movie", 100, active=False)],
+                        [default, session_record("fixture.other", "movie", 102)],
+                        [session_record("fixture.other", "different", 102)],
+                        [session_record("fixture.player", "movie", 100, state=6)]]:
+            with self.subTest(records=records):
+                self.assertIsNone(EXECUTOR.active_media(media_stack(*records)))
+        self.assertIsNotNone(EXECUTOR.active_media(media_stack(default, session_record("fixture.other", "other", 102))))
+
+    def test_lost_dispatch_response_only_reads_and_replacement_player_cannot_confirm(self):
+        self.tv.playback = 3
+        real_shell = self.tv.shell
+        def lose_reply(command, *, timeout):
+            output = real_shell(command, timeout=timeout)
+            if "cmd media_session dispatch" in command:
+                raise EXECUTOR.ControlError("fixture lost acknowledgement")
+            return output
+        with patch.object(self.tv, "shell", lose_reply):
+            self.assertEqual(self.command("media-pause"), (200, {"outcome": "confirmed", "mediaPaused": True}))
+        self.assertEqual(len(self.tv.effects), 1)
+        self.tv.effects.clear()
+        def changed_owner(command, *, timeout):
+            output = real_shell(command, timeout=timeout)
+            return output.replace("ownerUid=100", "ownerUid=101") if self.tv.effects else output
+        with patch.object(self.tv, "shell", changed_owner):
+            self.assertEqual(self.command("media-play"), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(len(self.tv.effects), 1)
+
+    def test_media_state_expires_independently_of_screen_and_clears_on_missing_session(self):
+        self.tv.playback = 3
+        self.executor.refresh()
+        self.assertIs(self.executor.status()["mediaPaused"], False)
+        self.executor.media_observed_at -= EXECUTOR.STATE_TTL + 1
+        self.command("screen-on")
+        self.assertIsNone(self.executor.status()["mediaPaused"])
+        self.tv.playback = 2
+        self.executor.read_media()
+        self.assertIs(self.executor.status()["mediaPaused"], True)
+        self.tv.playback = None
+        self.executor.read_media()
+        self.assertIsNone(self.executor.status()["mediaPaused"])
 
     def test_mute_is_idempotent_and_off_is_an_independent_target(self):
         for target in (True, True, False, False):
@@ -177,6 +238,30 @@ class NativeExecutorHttpTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(result["audio"]["volume"], level)
 
+    def test_media_over_http_confirms_targets_without_double_dispatch(self):
+        self.assertEqual(self.post(action="media-play"), (409, {"outcome": "no-media"}))
+        with self.executor.command_lock:
+            self.assertEqual(self.post(action="media-pause"), (409, {"outcome": "busy"}))
+        self.tv.playback = 3
+        for action, target in [("media-pause", True), ("media-pause", True), ("media-play", False), ("media-play", False)]:
+            self.assertEqual(self.post(action=action), (200, {"outcome": "confirmed", "mediaPaused": target}))
+        self.assertEqual(self.tv.effects, ["cmd media_session dispatch pause", "cmd media_session dispatch play"])
+
+    def test_unsupported_player_and_uncertain_readback_do_not_repeat(self):
+        self.tv.playback = 3
+        with patch.object(self.tv, "shell", return_value=media_stack(session_record("fixture.player", "movie", 100, actions=0))):
+            self.assertEqual(self.post(action="media-pause"), (409, {"outcome": "unsupported"}))
+            self.assertEqual(self.post(action="media-play"), (409, {"outcome": "unsupported"}))
+            self.assertIsNone(self.executor.media_paused)
+        shell = self.tv.shell
+        def disconnected_after_key(command, *, timeout):
+            if command.startswith("dumpsys media_session") and self.tv.effects:
+                raise EXECUTOR.DeviceUnavailable("fixture offline")
+            return shell(command, timeout=timeout)
+        with patch.object(self.tv, "shell", disconnected_after_key):
+            self.assertEqual(self.post(action="media-pause"), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(self.tv.effects, ["cmd media_session dispatch pause"])
+
     def test_invalid_types_ranges_and_extra_fields_do_not_touch_tv(self):
         for payload in [
             {"action": "mute-set", "muted": 1},
@@ -192,6 +277,8 @@ class NativeExecutorHttpTests(unittest.TestCase):
             {"action": "volume-steps", "steps": [1] * 17},
             {"action": "volume-steps", "steps": [101]},
             {"action": "volume-steps", "steps": [-1], "relative": True},
+            {"action": "media-play", "url": "https://example.invalid/"},
+            {"action": "media-pause", "app": "youtube"},
         ]:
             with self.subTest(payload=payload):
                 self.assertEqual(self.post(**payload), (400, {"outcome": "invalid"}))

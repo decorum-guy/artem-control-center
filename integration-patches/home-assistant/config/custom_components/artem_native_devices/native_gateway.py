@@ -56,6 +56,7 @@ class NativeGateway:
         if self.snapshot and observed <= self.snapshot["observed_at"]:
             return
         volume = data.get("volume_percent")
+        playback = data.get("tv_online") is True and data.get("playback_supported") is True
         self.snapshot = {
             "observed_at": observed,
             "tv_online": data.get("tv_online") is True,
@@ -64,6 +65,8 @@ class NativeGateway:
             "volume_percent": volume if type(volume) in (int, float) and 0 <= volume <= 100 else None,
             "volume_steps_supported": data.get("volume_steps_supported") is True,
             "muted": data["muted"] if type(data.get("muted")) is bool else None,
+            "playback_supported": playback,
+            "media_paused": data["media_paused"] if playback and type(data.get("media_paused")) is bool else None,
             "youtube_available": data.get("youtube_available") is True,
             "vpn_available": data.get("vpn_available") is True,
             "vpn_connected": data["vpn_connected"] if type(data.get("vpn_connected")) is bool else None,
@@ -95,7 +98,7 @@ class NativeGateway:
                         future.set_result("accepted")
                 return
             self._forget(group, request_id)
-            outcome = outcome if outcome in ("confirmed", "blocked", "busy", "offline") else "unconfirmed"
+            outcome = outcome if outcome in ("confirmed", "blocked", "busy", "offline", "no-media", "unsupported") else "unconfirmed"
             if expiry is not None:
                 self.outcomes[action] = outcome
                 self._notify()
@@ -134,6 +137,8 @@ class NativeGateway:
             return state.get("vpn_available") is True
         if action == "mute-set":
             return state.get("muted") is not None
+        if action in ("media-play", "media-pause"):
+            return state.get("playback_supported") is True
         if action in ("volume-percent", "volume-steps"):
             return state.get("volume_percent") is not None
         return state.get("screen") in ("on", "off")

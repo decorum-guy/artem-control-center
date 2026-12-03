@@ -20,7 +20,9 @@ from .tv_voice import CAPABILITY as TV_CAPABILITY
 COMMAND_EVENT = "artem_panel_native_command"
 RESULT_EVENT = "artem_panel_native_result"
 STATE_EVENT = "artem_panel_native_state"
-ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "volume-steps", "youtube-start", "vpn-connect", "asus-wake"}
+PLAYBACK_ACTIONS = {"media-pause", "media-play"}
+ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "volume-steps", "youtube-start", "vpn-connect", "asus-wake",
+           *PLAYBACK_ACTIONS}
 DEFERRED_ACTIONS = {"youtube-start", "vpn-connect", "asus-wake"}
 VOLUME_ACTIONS = {"volume-percent", "volume-steps"}
 ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -58,6 +60,7 @@ def tv_state(status: dict[str, Any]) -> dict[str, Any]:
     minimum, maximum = status.get("minVolume"), status.get("maxVolume")
     has_volume = (online and all(type(value) is int for value in (volume, minimum, maximum))
                   and 0 <= minimum < maximum <= 1000 and minimum <= volume <= maximum)
+    has_playback = online and controls.get("nativePlayback") is True
     apps = status.get("apps")
     has_youtube = isinstance(apps, list) and any(
         isinstance(app, dict) and app.get("id") == "youtube" for app in apps
@@ -65,6 +68,8 @@ def tv_state(status: dict[str, Any]) -> dict[str, Any]:
     return {
         "tv_online": online,
         "screen": screen if online and screen in ("on", "off") else None,
+        "playback_supported": has_playback,
+        "media_paused": status.get("mediaPaused") if has_playback and type(status.get("mediaPaused")) is bool else None,
         "volume_percent": round((volume - minimum) * 100 / (maximum - minimum), 4) if has_volume else None,
         "volume_steps_supported": has_volume and controls.get("nativeVolumeSteps") is True,
         "muted": status.get("muted") if online and type(status.get("muted")) is bool else None,
@@ -127,11 +132,15 @@ class AliceNativeDevices:
         code, data = self.tv.invoke(command)
         outcome = data.get("outcome")
         if code != 200:
+            if code == 409 and command.action in PLAYBACK_ACTIONS and outcome in ("no-media", "unsupported"):
+                return outcome
             return outcome if outcome in ("busy", "offline") else "unconfirmed"
         if command.action in ("screen-on", "screen-off"):
             matched = outcome == "confirmed" and data.get("screen") == command.action.removeprefix("screen-")
         elif command.action == "mute-set":
             matched = outcome == "confirmed" and (data.get("audio") or {}).get("muted") is command.muted
+        elif command.action in PLAYBACK_ACTIONS:
+            matched = outcome == "confirmed" and data.get("mediaPaused") is (command.action == "media-pause")
         else:
             # The executor performs the absolute/relative conversion and compares
             # the observed stream index with its computed target under one lock.
@@ -219,7 +228,7 @@ class AliceNativeDevices:
         try:
             await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": outcome})
             if not busy and not self._closed and (
-                action in DEFERRED_ACTIONS or action in VOLUME_ACTIONS and outcome == "confirmed"
+                action in DEFERRED_ACTIONS or action in PLAYBACK_ACTIONS or (action in VOLUME_ACTIONS and outcome == "confirmed")
             ):
                 await self._publish_state()
         finally:
