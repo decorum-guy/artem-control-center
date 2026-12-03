@@ -143,7 +143,7 @@ export function currentProblemsForSnapshot(
     const subsystem = serviceLabels[service.id] ?? (service.title.trim() || service.id);
     const current = problem(`service:${service.id}`, subsystem, stateForHealth(service),
       snapshot.generatedAt, service.presentation?.freshnessLabel ?? null);
-    if (service.dataContract === "music.connection.v1") current.summary = service.summary;
+    if (service.dataContract === "music.connection.v1" || service.id === "bedroom-ble-light-strip") current.summary = service.summary;
     add(current);
   }
 

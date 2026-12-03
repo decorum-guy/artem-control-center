@@ -195,7 +195,7 @@ def _problem_from_service(
     elif service.health == "healthy":
         return None
     state = "degraded" if service.id == "rog_g703gi" and service.health == "healthy" else _HEALTH_STATE.get(service.health, "degraded")
-    summary = service.summary if service.dataContract == "music.connection.v1" else _problem_summary(_service_label(service), state)
+    summary = service.summary if service.dataContract == "music.connection.v1" or service.id == "bedroom-ble-light-strip" else _problem_summary(_service_label(service), state)
     if service.id in {"avalar.main.website", "avalar.stage.website"} and service.source == "live" and error_code in AVALAR_HEALTH_REASONS:
         summary = AVALAR_HEALTH_REASONS[error_code]
     return DiagnosticsProblem(

@@ -247,18 +247,6 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
         ) : (
           <p className="system-problem-empty">Текущих проблем не обнаружено.</p>
         )}
-        {sharedDiagnostics.report?.recentTransitions.some((item) => !item.current) && (
-          <div className="system-problem-history" data-testid="system-problem-history">
-            <p className="section-kicker">Недавние восстановления</p>
-            {sharedDiagnostics.report.recentTransitions.filter((item) => !item.current).slice(-4).reverse().map((item, index) => (
-              <div className="system-problem-history__row" key={`${item.problemId}-${item.observedAt}-${index}`}>
-                <span>{item.subsystem}</span>
-                <StatusText label="Восстановлено" tone="success" />
-                <time dateTime={item.observedAt}>{v3VisualSkinEnabled ? formatPanelDate(item.observedAt) : item.observedAt}</time>
-              </div>
-            ))}
-          </div>
-        )}
         {copyState === "copied" && <p className="system-problem-feedback" role="status">Диагностика скопирована.</p>}
         {copyState === "fallback" && (
           <div className="system-problem-fallback" data-testid="diagnostics-fallback">
@@ -270,41 +258,57 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
         {sharedDiagnostics.status === "unavailable" && <p className="system-problem-feedback">Диагностика пока недоступна; показана последняя ограниченная сводка.</p>}
       </section>
 
+        {sharedDiagnostics.report?.recentTransitions.some((item) => !item.current) && (
+          <details className="system-problem-history" data-testid="system-problem-history">
+            <summary>История восстановленных подключений</summary>
+            {sharedDiagnostics.report.recentTransitions.filter((item) => !item.current).slice(-4).reverse().map((item, index) => (
+              <div className="system-problem-history__row" key={`${item.problemId}-${item.observedAt}-${index}`}>
+                <span>{item.subsystem}</span>
+                <StatusText label="Восстановлено" tone="success" />
+                <time dateTime={item.observedAt}>{v3VisualSkinEnabled ? formatPanelDate(item.observedAt) : item.observedAt}</time>
+              </div>
+            ))}
+          </details>
+        )}
+
       {selectedProblem?.technicalEvidence && <ProblemEvidenceSheet problem={selectedProblem} onClose={() => setSelectedProblem(null)} />}
 
       <section className="system-v2-zone-grid" data-testid="system-primary-zones" aria-label="Основные системные зоны">
-        {rog || rogPsu ? (
-          <ErrorBoundary title={rog?.title ?? rogPsu?.title ?? "Питание ASUS ROG"}>
-            <WorkZone className="system-primary-zone system-primary-zone--rog">
-              {rog && <RogG703DetailControl service={rog} />}
-              {rogPsu && <RogPsuControls service={rogPsu} />}
+        <div className="system-v2-zone-column">
+          {rog || rogPsu ? (
+            <ErrorBoundary title={rog?.title ?? rogPsu?.title ?? "Питание ASUS ROG"}>
+              <WorkZone className="system-primary-zone system-primary-zone--rog">
+                {rog && <RogG703DetailControl service={rog} />}
+                {rogPsu && <RogPsuControls service={rogPsu} />}
+              </WorkZone>
+            </ErrorBoundary>
+          ) : (
+            <WorkZone className="system-primary-zone system-primary-zone--missing" data-testid="system-rog-unavailable">
+              <Icon name="system" />
+              <strong>ASUS ROG G703GI</strong>
+              <StatusText label="Недоступен" tone="unavailable" />
+              <span>Интеграция не передала подтверждённое состояние.</span>
+            </WorkZone>
+          )}
+        </div>
+        <div className="system-v2-zone-column">
+          {homeServerMaintenanceVisible(snapshot.mode) && (
+            <ErrorBoundary title="Домашний сервер">
+              <WorkZone className="system-primary-zone system-primary-zone--home-assistant">
+                <HomeAssistantMaintenance />
+              </WorkZone>
+            </ErrorBoundary>
+          )}
+
+          <ErrorBoundary title="Системные действия">
+            <WorkZone className="system-primary-zone system-primary-zone--runtime">
+              <div className="system-runtime-workzone">
+                {runtime && <SystemRuntimeSnapshot service={runtime} />}
+                <RuntimeControls variant="system-v2" />
+              </div>
             </WorkZone>
           </ErrorBoundary>
-        ) : (
-          <WorkZone className="system-primary-zone system-primary-zone--missing" data-testid="system-rog-unavailable">
-            <Icon name="system" />
-            <strong>ASUS ROG G703GI</strong>
-            <StatusText label="Недоступен" tone="unavailable" />
-            <span>Интеграция не передала подтверждённое состояние.</span>
-          </WorkZone>
-        )}
-
-        {homeServerMaintenanceVisible(snapshot.mode) && (
-          <ErrorBoundary title="Домашний сервер">
-            <WorkZone className="system-primary-zone system-primary-zone--home-assistant">
-              <HomeAssistantMaintenance />
-            </WorkZone>
-          </ErrorBoundary>
-        )}
-
-        <ErrorBoundary title="Системные действия">
-          <WorkZone className="system-primary-zone system-primary-zone--runtime">
-            <div className="system-runtime-workzone">
-              {runtime && <SystemRuntimeSnapshot service={runtime} />}
-              <RuntimeControls variant="system-v2" />
-            </div>
-          </WorkZone>
-        </ErrorBoundary>
+        </div>
       </section>
 
       <section className="system-v2-lower-rows" data-testid="system-lower-rows" aria-label="Системные источники">
