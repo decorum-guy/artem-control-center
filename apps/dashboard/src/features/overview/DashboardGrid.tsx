@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { OverviewLayoutItem } from "@artem/contracts";
 import { ErrorBoundary } from "../../ErrorBoundary";
 import { OverviewUnavailableWidget, TrustedOverviewWidget } from "./overviewRenderers";
@@ -85,7 +85,8 @@ export function DashboardGrid({
   const shellRef = useRef<HTMLElement | null>(null);
   const workspaceWidth = useMeasuredWidth(shellRef);
   const portrait = usePortraitViewport();
-  const projection = projectOverviewLayout(items, workspaceWidth, portrait);
+  const projection = useMemo(() => projectOverviewLayout(items, workspaceWidth, portrait),
+    [items, workspaceWidth, portrait]);
   const profileStyle = {
     "--overview-grid-columns": String(projection.profile.columns),
     "--overview-grid-row-height": typeof projection.profile.rowHeight === "number"

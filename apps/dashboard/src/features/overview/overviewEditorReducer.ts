@@ -68,7 +68,7 @@ export function cloneOverviewItems(items: readonly OverviewLayoutItem[]): Overvi
   }));
 }
 
-export function makeShippedOverviewDocument(writesEnabled = false): OverviewLayoutDocument {
+function overviewDefaults(writesEnabled: boolean): Omit<OverviewLayoutDocument, "items"> {
   return {
     schemaVersion: "overview.layout.v2",
     profileId: "samsung-control",
@@ -77,21 +77,23 @@ export function makeShippedOverviewDocument(writesEnabled = false): OverviewLayo
     revision: 0,
     viewportClass: "landscape-12",
     updatedAt: "1970-01-01T00:00:00+00:00",
-    items: cloneOverviewItems(overviewFoundationLayout()),
     warnings: [],
     unplaced: [],
     writesEnabled
   };
 }
 
+export function makeShippedOverviewDocument(writesEnabled = false): OverviewLayoutDocument {
+  return { ...overviewDefaults(writesEnabled), items: cloneOverviewItems(overviewFoundationLayout()) };
+}
+
 export function normalizeOverviewDocument(
   document: Partial<OverviewLayoutDocument> | null | undefined,
   writesEnabled = false
 ): OverviewLayoutDocument {
-  const fallback = makeShippedOverviewDocument(writesEnabled);
-  if (!document || !Array.isArray(document.items)) return fallback;
+  if (!document || !Array.isArray(document.items)) return makeShippedOverviewDocument(writesEnabled);
   return cloneDocument({
-    ...fallback,
+    ...overviewDefaults(writesEnabled),
     ...document,
     items: document.items,
     writesEnabled: document.writesEnabled ?? writesEnabled
