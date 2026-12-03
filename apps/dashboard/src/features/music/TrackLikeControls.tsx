@@ -42,7 +42,7 @@ function CurrentLikeButton({ provider, value, failed, current, disabled, pending
     {expanded && value?.checkedAt && <time className="track-like-row__state" dateTime={value.checkedAt}>
       Проверено в {new Date(value.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}
     </time>}
-    {expanded && <span className="track-like-row__action">{state === "liked" ? "Лайк стоит" : "Поставить лайк"}</span>}
+    {expanded && state !== "liked" && <span className="track-like-row__action">Поставить лайк</span>}
   </button>;
 }
 
@@ -61,15 +61,17 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
   const [message, setMessage] = useState("");
   const [choiceOpen, setChoiceOpen] = useState(false);
   const actionGate = useRef(false);
-  const canWriteTrack = Boolean(trackId && playback?.status === "playing");
   const operation = musicSave?.operation;
   const result = operation && (operation.id === lastManual
     || (operation.origin === "voice" && ((trackId !== null && operation.trackId === trackId)
       || operation.status === "choose_source"))) ? operation : null;
   const operationKey = operation ? `${operation.id}:${operation.status}:${operation.providerResults?.yandex ?? ""}:${operation.providerResults?.youtube ?? ""}` : "";
   const likes = useCurrentLikes(trackId, operationKey);
+  // A paused frame can name the current recording. Never infer it from a stored match.
+  const canWriteTrack = Boolean(trackId && (playback?.status === "playing" ||
+    (playback?.status === "paused" && !likes.unavailable && likes.data?.trackId === trackId)));
   const choosing = result?.status === "choose_source" || result?.status === "choose_version";
-  const likeSummary = playback?.status === "paused" ? "Чтобы поставить лайк, продолжите воспроизведение." : !trackId ? liveLikeSummary(playback?.status ?? "")
+  const likeSummary = playback?.status === "paused" && !canWriteTrack ? "Ждём подтверждения текущей песни от Станции." : !trackId ? liveLikeSummary(playback?.status ?? "")
     : (["yandex", "youtube"] as const).map(provider => {
       const state = likes.data?.[provider]?.state ?? (likes.unavailable ? "unavailable" : "checking");
       const description = likes.failed ? "нет свежей проверки" : likeStateLabels[state];
