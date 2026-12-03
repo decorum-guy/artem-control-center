@@ -63,7 +63,8 @@ def test_overload_and_disconnect_never_retry_uncertain_volume():
     asyncio.run(check())
 
 
-def test_absolute_command_observes_previous_relative_result():
+@pytest.mark.parametrize("next_action", ["absolute", "mute"])
+def test_other_mutations_observe_previous_relative_result(next_action):
     async def check():
         socket = SimpleNamespace(closed=False, send_str=AsyncMock())
         release = asyncio.Event()
@@ -73,7 +74,14 @@ def test_absolute_command_observes_previous_relative_result():
         absolute = AsyncMock(return_value="absolute-result")
         async with cloud.volume_messages(socket, OrderedDict()) as dispatch:
             await dispatch(request("relative"), relative)
-            barrier = asyncio.create_task(dispatch(request("absolute", relative=False), absolute))
+            next_request = request("next", relative=False)
+            if next_action == "mute":
+                payload = json.loads(next_request.message)
+                payload["payload"]["devices"][0]["capabilities"] = [{
+                    "type": "devices.capabilities.toggle", "state": {"instance": "mute", "value": True},
+                }]
+                next_request.message = json.dumps(payload)
+            barrier = asyncio.create_task(dispatch(next_request, absolute))
             await asyncio.sleep(0)
             absolute.assert_not_called()
             release.set()
@@ -98,4 +106,97 @@ def test_immediate_cloud_responses_release_capacity_with_eager_tasks():
             assert all(call.args == ("confirmed",) for call in socket.send_str.await_args_list)
         finally:
             loop.set_task_factory(original_factory)
+    asyncio.run(check())
+
+
+def state_query(key):
+    return SimpleNamespace(platform="yandex", action="/user/devices/query", request_id=key,
+                           message=json.dumps({"devices": [{"id": cloud.TV}]}))
+
+
+def test_slow_state_reads_do_not_block_volume_or_consume_mutation_capacity():
+    async def check():
+        socket = SimpleNamespace(closed=False, send_str=AsyncMock())
+        confirmed = 27
+        release_read = asyncio.Event()
+        release_step = asyncio.Event()
+        received = asyncio.Queue()
+
+        async def change():
+            nonlocal confirmed
+            received.put_nowait("step")
+            await release_step.wait()
+            confirmed += 1
+            return "applied"
+
+        async def read():
+            last_published = confirmed
+            received.put_nowait("query")
+            await release_read.wait()
+            return str(last_published)
+
+        async with cloud.volume_messages(socket, OrderedDict()) as dispatch:
+            await dispatch(request("first"), change)
+            assert await asyncio.wait_for(received.get(), 1) == "step"
+            for index in range(cloud.MAX_QUERIES):
+                await asyncio.wait_for(dispatch(state_query(str(index)), read), 1)
+                assert await asyncio.wait_for(received.get(), 1) == "query"
+            await dispatch(state_query("overload"), read)
+            failure = json.loads(socket.send_str.await_args.args[0])
+            assert failure["payload"]["devices"] == [{"id": cloud.TV, "error_code": "DEVICE_BUSY"}]
+            await dispatch(request("second"), change)
+            assert await asyncio.wait_for(received.get(), 1) == "step"
+            release_read.set()
+            release_step.set()
+        replies = [c.args[0] for c in socket.send_str.await_args_list]
+        assert replies.count("27") == cloud.MAX_QUERIES
+        assert replies.count("applied") == 2 and confirmed == 29
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("fault", ["respond", "send"])
+def test_fault_in_an_applied_step_isolated_from_sibling_and_reconnect(fault):
+    async def check():
+        receipts = OrderedDict()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        changes = []
+
+        async def sibling():
+            changes.append("sibling")
+            started.set()
+            await release.wait()
+            return "sibling-confirmed"
+
+        async def failed():
+            changes.append("failed")
+            if fault == "respond":
+                raise RuntimeError("lost confirmation after physical effect")
+            return "known-confirmed"
+
+        async def send(value):
+            if value == "known-confirmed":
+                raise ConnectionResetError("lost write of a known response")
+
+        socket = SimpleNamespace(closed=False, send_str=AsyncMock(side_effect=send))
+        async with cloud.volume_messages(socket, receipts) as dispatch:
+            await dispatch(request("a"), sibling)
+            await asyncio.wait_for(started.wait(), 1)
+            await dispatch(request("b", -1), failed)
+            await dispatch(request("a", -1), AsyncMock(side_effect=AssertionError))
+            release.set()
+        assert changes == ["sibling", "failed"]
+        assert any('"INVALID_ACTION"' in c.args[0] for c in socket.send_str.await_args_list)
+        assert receipts["a"] == (1, "sibling-confirmed")
+
+        responder = AsyncMock()
+        async with cloud.volume_messages(SimpleNamespace(closed=False, send_str=AsyncMock()), receipts) as push:
+            await push(request("b", -1), responder)
+        responder.assert_not_called()
+        if fault == "respond":
+            assert "INTERNAL_ERROR" in receipts["b"][1]
+        else:
+            assert receipts["b"][1] == "known-confirmed"
+
     asyncio.run(check())
