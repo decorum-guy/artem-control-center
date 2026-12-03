@@ -109,6 +109,7 @@ def _service_label(service: ServiceSnapshot) -> str:
 
 def _problem_summary(label: str, state: str) -> str:
     return {
+        "checking": f"{label} · ожидаем первую проверку",
         "offline": f"{label} недоступен",
         "degraded": f"{label} работает с ограничениями",
         "stale": f"{label} показывает устаревшее состояние",
@@ -117,6 +118,8 @@ def _problem_summary(label: str, state: str) -> str:
 
 
 def _severity(state: str) -> str:
+    if state == "checking":
+        return "info"
     return "error" if state in {"offline", "error"} else "warning"
 
 
@@ -195,7 +198,9 @@ def _problem_from_service(
     elif service.health == "healthy":
         return None
     state = "degraded" if service.id == "rog_g703gi" and service.health == "healthy" else _HEALTH_STATE.get(service.health, "degraded")
-    summary = service.summary if service.dataContract == "music.connection.v1" else _problem_summary(_service_label(service), state)
+    if data.get("initialHealthCheckPending") is True:
+        state = "checking"
+    summary = service.summary if service.dataContract == "music.connection.v1" or service.id == "bedroom-ble-light-strip" else _problem_summary(_service_label(service), state)
     if service.id in {"avalar.main.website", "avalar.stage.website"} and service.source == "live" and error_code in AVALAR_HEALTH_REASONS:
         summary = AVALAR_HEALTH_REASONS[error_code]
     return DiagnosticsProblem(
@@ -237,6 +242,10 @@ def _problems_for_snapshot(
             first_observed_at=first_observed.get(problem_id, observed_at),
         )
         if problem is not None:
+            if problem.state == "checking":
+                # Waiting is visible in the indicator without starting an incident.
+                result[problem.id] = problem
+                continue
             first_observed.setdefault(problem_id, observed_at)
             problem = problem.model_copy(update={"firstObservedAt": first_observed[problem_id]})
             result[problem.id] = problem
@@ -382,8 +391,10 @@ class DiagnosticsCollector:
         self._latest_provider_summaries = self._provider_summaries(
             planning.providerStatuses if planning is not None else []
         )
-        previous = self._current
+        previous = {key: value for key, value in self._current.items() if value.state != "checking"}
         for problem_id, problem in next_problems.items():
+            if problem.state == "checking":
+                continue
             previous_problem = previous.get(problem_id)
             if previous_problem is None or previous_problem.state != problem.state:
                 self._history.append(

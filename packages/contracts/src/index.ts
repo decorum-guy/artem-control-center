@@ -350,6 +350,7 @@ export interface ServiceSnapshot {
 }
 
 export type DiagnosticsProblemState =
+  | "checking"
   | "offline"
   | "degraded"
   | "stale"

@@ -120,7 +120,7 @@ test.describe("Issue 298 Station Mini 2 owner artwork", () => {
         await route.fulfill({ json: { schemaVersion: 1, revision: "r1", updatedAt: "2026-09-27T00:00:00Z", presets } });
       });
       await page.goto("/overview?motion=reduced");
-      const music = page.getByRole("button", { name: /Музыка/ });
+      const music = page.getByRole("button", { name: "🎵 Музыка", exact: true });
       await music.scrollIntoViewIfNeeded();
       const openerY = (await music.boundingBox())!.y;
       await music.click();
@@ -324,7 +324,7 @@ test.describe("Issue 298 Station Mini 2 owner artwork", () => {
       expect(box?.width).toBeGreaterThanOrEqual(48);
       expect(box?.height).toBeGreaterThanOrEqual(48);
     }
-    const musicButton = widget.getByRole("button", { name: /Музыка/ });
+    const musicButton = widget.getByRole("button", { name: "🎵 Музыка", exact: true });
     expect((await musicButton.boundingBox())?.height).toBeGreaterThanOrEqual(48);
 
     await slot.click();
@@ -554,7 +554,7 @@ test.describe("Issue 298 Station Mini 2 owner artwork", () => {
 
     await page.goto("/overview");
     const widget = page.getByTestId("overview-station-mini-widget");
-    const music = widget.getByRole("button", { name: /Музыка/ });
+    const music = widget.getByRole("button", { name: "🎵 Музыка", exact: true });
     await music.scrollIntoViewIfNeeded();
     const before = await readStationGeometry(page);
     await music.click();

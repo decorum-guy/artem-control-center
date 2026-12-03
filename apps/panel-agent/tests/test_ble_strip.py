@@ -170,3 +170,46 @@ def test_ble_probes_refresh_snapshot_without_revision_or_event(monkeypatch):
             assert queue.empty()
 
     asyncio.run(run())
+
+
+def test_presence_probe_does_not_open_a_gatt_connection(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    class Scanner:
+        @staticmethod
+        async def find_device_by_filter(matches, timeout):
+            target = SimpleNamespace(address=TARGET, name="ELK-BLEDDM")
+            assert matches(target, SimpleNamespace(local_name=None))
+            return target
+
+    def unexpected_client(*args, **kwargs):
+        pytest.fail("A background advertisement check opened GATT")
+    monkeypatch.setitem(sys.modules, "bleak", SimpleNamespace(BleakScanner=Scanner, BleakClient=unexpected_client))
+    asyncio.run(ble_strip.exchange(TARGET, None, lambda: pytest.fail("Unexpected write")))
+
+
+def test_missing_advertisement_has_a_specific_incident_and_recovers():
+    async def run():
+        manager = BleStripManager(TARGET)
+        assert manager.snapshot().health == "stale" and manager.snapshot().data["initialHealthCheckPending"]
+        await manager._link(False, ble_strip.StripNotAdvertising())
+        assert manager.snapshot().health == "offline" and not manager.snapshot().data["initialHealthCheckPending"]
+        assert manager.snapshot().data["lastError"] == "ble_not_advertising"
+        assert "Bluetooth-сигнал" in manager.snapshot().summary
+        await manager._link(True)
+        assert manager.snapshot().health == "healthy"
+        assert manager.snapshot().data["state"] == "unknown"
+        assert manager.snapshot().data["lastError"] is None
+    asyncio.run(run())
+
+
+def test_one_missing_advertisement_retains_dated_observation_but_two_clear_it():
+    async def run():
+        manager = BleStripManager(TARGET)
+        await manager._link(True)
+        stamp = manager.checked_at
+        await manager._link(False, ble_strip.StripNotAdvertising(), probe=True)
+        assert manager.snapshot().source == "cached" and manager.checked_at == stamp
+        await manager._link(False, ble_strip.StripNotAdvertising(), probe=True)
+        assert manager.snapshot().health == "offline" and manager.checked_at == stamp
+    asyncio.run(run())

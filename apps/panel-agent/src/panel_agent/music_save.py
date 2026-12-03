@@ -73,6 +73,7 @@ class MusicSave:
         self.station, self.provider, self.target = station, provider, target
         self.access, self.writes, self.clock = access, writes, clock
         self.feedback = feedback
+        self.current_likes = None
         self.on_new_like: Callable[[], None] | None = None
         self.yandex_like: Callable[[Track, object], Awaitable[dict]] | None = None
         self.yandex_version: Callable[[], object] = lambda: None
@@ -306,22 +307,11 @@ class MusicSave:
                 raise MusicAuthRequired
             op.session = self.session
             self.connection, self.last_connected = "connected", time.monotonic()
-            if choice is None:
-                key = (op.session.generation, op.track.source_id)
-                choice = self.saved.get(key) if op.track.source_id else None
-            if choice is None:
-                candidate, choices = match(op.track, await self.provider.search(op.session, op.track))
-                self.provider.require_current(op.session)
-                self.connection = "connected"
-                if choices:
-                    op.versions = choices
-                    self._state(op, "choose_version")
-                    return
-                if candidate is None:
-                    self._state(op, "no_match")
-                    return
-                choice = candidate
-            await self._save(op, choice, op.session)
+            if self.current_likes is not None:
+                async with self.current_likes.locks["youtube"]:
+                    await self._match_and_save(op, choice)
+            else:
+                await self._match_and_save(op, choice)
         except MusicAuthRequired as exc:
             self.session = None
             self.saved.clear()
@@ -338,6 +328,25 @@ class MusicSave:
             op.provider_results["youtube"] = op.status
             self._finish(op)
             await self._complete_voice(op)
+
+    async def _match_and_save(self, op, choice):
+        provider, session, track = self.provider, op.session, op.track
+        chosen = choice is not None
+        if choice is None and self.current_likes:
+            choice, choices = await self.current_likes.youtube_match(session, track)
+        elif choice is None:
+            choice = self.saved.get((session.generation, track.source_id))
+            if choice is None:
+                choice, choices = match(track, await provider.search(session, track))
+                provider.require_current(session)
+        if choice is None:
+            if choices:
+                op.versions = choices
+                self._state(op, "choose_version")
+            else:
+                self._state(op, "no_match")
+            return
+        await self._save(op, choice, session, chosen=chosen)
 
     async def _save_yandex(self, op: Operation) -> None:
         assert op.track is not None
@@ -376,13 +385,23 @@ class MusicSave:
             state = "failed"
         self._state(op, state or "unconfirmed")
 
-    async def _save(self, op: Operation, candidate: Candidate, session: MusicSession) -> None:
+    async def _save(self, op: Operation, candidate: Candidate, session: MusicSession, *, chosen=False) -> None:
         assert self.provider is not None and op.track is not None
-        if not await self.provider.verify_song(session, candidate.video_id):
+        reader = self.current_likes
+        verified = (await reader.youtube_verify(session, candidate) if reader else
+                    await self.provider.verify_song(session, candidate.video_id))
+        if not verified:
             self._state(op, "no_match")
             return
-        already_liked = await self.provider.rating(session, candidate) == "like"
         key = (session.generation, candidate.video_id)
+        if reader:
+            if chosen:
+                reader.remember_choice(session, op.track, candidate)
+            rating = await reader.youtube_rating(session, candidate, force=key in self.uncertain)
+            already_liked = rating[0] == "liked"
+        else:
+            rating = None
+            already_liked = await self.provider.rating(session, candidate) == "like"
         if not already_liked:
             if key in self.uncertain:
                 self._state(op, "unconfirmed")
@@ -399,13 +418,20 @@ class MusicSave:
             except MusicUnavailable:
                 pass  # A timed-out write may have committed. Never send it again.
             try:
-                if await self.provider.rating(session, candidate) != "like":
+                if reader:
+                    rating = await reader.youtube_rating(session, candidate, force=True)
+                    confirmed = rating[0] == "liked"
+                else:
+                    confirmed = await self.provider.rating(session, candidate) == "like"
+                if not confirmed:
                     self._state(op, "unconfirmed")
                     return
             except MusicUnavailable:
                 self._state(op, "unconfirmed")
                 return
         self.uncertain.pop(key, None)
+        if reader and rating:
+            reader.publish("youtube", op.track, session.generation, rating)
         try:
             in_music = await self.provider.liked(session, candidate.video_id)
         except (MusicUnavailable, MusicAuthRequired):

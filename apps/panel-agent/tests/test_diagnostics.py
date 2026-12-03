@@ -69,6 +69,36 @@ def test_recovered_transition_is_retained_but_not_counted_as_current():
     )
 
 
+def test_stage_first_probe_is_visible_without_an_outage_or_recovery(monkeypatch):
+    from panel_agent.project_monitor import DeclarativeProjectMonitor
+    from panel_agent.project_registry import ProjectRegistry
+    from panel_agent.project_registry_migration import canonical_avalar_project
+
+    monkeypatch.setenv("PANEL_AVALAR_STAGE_URL", "https://stage.example.test")
+    settings = IntegrationSettings()
+    registry = ProjectRegistry(path="<test>", projects=(canonical_avalar_project(),))
+    monitor = DeclarativeProjectMonitor(registry, settings)
+    stage = next(s for s in monitor.services() if s.id == "avalar.stage.website")
+    assert stage.health == "stale" and stage.data["initialHealthCheckPending"]
+    collector = DiagnosticsCollector(settings)
+    pending = collector.report(make_snapshot([stage]))
+    assert [(p.subsystem, p.severity) for p in pending.problems] == [("AVALAR Stage", "info")]
+    assert not pending.recentTransitions
+
+    healthy = stage.model_copy(update={"health": "healthy", "source": "live", "data": {}})
+    first_success = collector.report(make_snapshot([healthy], revision=2))
+    assert not first_success.problems and not first_success.recentTransitions
+
+    collector = DiagnosticsCollector(settings)
+    collector.observe(make_snapshot([stage]))
+    failed = stage.model_copy(update={"health": "offline", "data": {}})
+    failure = collector.report(make_snapshot([failed], revision=2))
+    assert failure.problems[0].firstObservedAt == "2026-08-25T12:00:02+00:00"
+    assert [(t.fromState, t.toState) for t in failure.recentTransitions] == [(None, "offline")]
+    recovered = collector.report(make_snapshot([healthy], revision=3))
+    assert [(t.fromState, t.toState) for t in recovered.recentTransitions][-1] == ("offline", "recovered")
+
+
 def test_stale_planning_and_provider_error_are_truthful_and_distinguishable():
     stale = empty_planning_projection(
         generated_at="2026-08-25T12:00:00Z",

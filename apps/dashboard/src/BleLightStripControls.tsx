@@ -37,7 +37,7 @@ export function BleLightStripControls({ service, variant, interactive }: {
   const data = service.data as Record<string, unknown>;
   const live = data.available === true;
   const checked = typeof data.observedAt === "string" ? new Date(data.observedAt) : null;
-  const disabled = !interactive || locked || !live || pending;
+  const disabled = !interactive || locked || pending;
 
   async function send(command: Command, requested: string) {
     if (disabled || inFlight.current || !guardMutation()) return;
@@ -75,7 +75,7 @@ export function BleLightStripControls({ service, variant, interactive }: {
     <header className="light-strip__header">
       <span className="light-strip__identity">
         <span className="light-strip__lamp" aria-hidden="true" />
-        <span><strong>{service.title}</strong><small>{live ? "Bluetooth на связи" : "Поиск ленты по Bluetooth"}</small></span>
+        <span><strong>{service.title}</strong><small>{service.source === "cached" ? "Проверяем Bluetooth-связь" : live ? "Bluetooth на связи" : "Поиск ленты по Bluetooth"}</small></span>
       </span>
       <div className="light-strip__ble-controls">
         <button className="light-strip__power" type="button" disabled={disabled} onClick={() => void send({ operation: "on" }, "включить")}>Вкл</button>

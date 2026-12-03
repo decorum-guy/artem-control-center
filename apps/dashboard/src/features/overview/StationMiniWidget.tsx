@@ -1,3 +1,5 @@
+import { OverviewHeart } from "../music/OverviewLikes";
+import { TrackLikeControls } from "../music/TrackLikeControls";
 import type { CSSProperties } from "react";
 import type { StationPlayback } from "@artem/contracts";
 import { v3VisualSkinEnabled } from "../../visualShellConfig";
@@ -111,12 +113,13 @@ export function StationMiniWidget({ interactive, playback }: {
   const [glowActive, setGlowActive] = useState(false);
   const [artworkFailed, setArtworkFailed] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<"closed" | "music" | "manage" | "add">("closed");
+  const [sheet, setSheet] = useState<"closed" | "music" | "manage" | "add" | "likes">("closed");
   const [inventory, setInventory] = useState<StationPresetInventory | null>(null);
   const [title, setTitle] = useState("");
   const [command, setCommand] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [sheetMessage, setSheetMessage] = useState("");
+  const heartButton = useRef<HTMLButtonElement>(null);
   const musicButton = useRef<HTMLButtonElement>(null);
   const glowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const otherAction = useRef(false);
@@ -276,7 +279,10 @@ export function StationMiniWidget({ interactive, playback }: {
       {playback?.status === "auth_required" && <small className="station-mini-widget__read-status">Требуется вход в Яндекс</small>}
     </div>
     <div className="station-mini-widget__controls" aria-label="Управление Станцией Mini 2">
-      {STATION_ACTIONS.map((actionId) => <button key={actionId} type="button"
+      {STATION_ACTIONS.map((actionId) => actionId === "media.alice.like"
+        ? <OverviewHeart key={actionId} buttonRef={heartButton} trackId={track?.trackId ?? null} expanded={sheet === "likes"}
+            disabled={!interactive || locked || pending || volume.active} open={() => setSheet("likes")} />
+        : <button key={actionId} type="button"
         className="station-mini-widget__button" aria-label={LABELS[actionId]} title={LABELS[actionId]}
         disabled={!interactive || locked || pending || (isVolumeStep(actionId) ? volume.full : volume.active) || !availability?.actions[actionId]?.allowed}
         aria-busy={pending || (volume.active && isVolumeStep(actionId))} onClick={() => { void run(actionId); }}>
@@ -285,7 +291,12 @@ export function StationMiniWidget({ interactive, playback }: {
     </div>
     <button ref={musicButton} type="button" className="station-mini-widget__music" onClick={openMusic} aria-haspopup="dialog"
       disabled={!interactive}>🎵 Музыка <span aria-hidden="true">⌄</span></button>
-    {sheet !== "closed" && <DialogFrame className="station-presets__sheet" testId="station-presets"
+    {sheet === "likes" && <DialogFrame title={track?.title || "Лайки текущей песни"}
+      anchorRef={heartButton} restoreFocusRef={heartButton} onClose={closeSheet} className="track-like-dialog" testId="station-likes-dialog">
+      <TrackLikeControls dialog playback={playback} trackId={track?.trackId ?? null}
+        yandexAllowed={Boolean(availability?.actions["media.alice.like"]?.allowed)} />
+    </DialogFrame>}
+    {sheet !== "closed" && sheet !== "likes" && <DialogFrame className="station-presets__sheet" testId="station-presets"
       title={sheet === "music" ? "Что включить?" : sheet === "manage" ? "Настроить подборки" : "Добавить подборку"}
       onClose={closeSheet} restoreFocusRef={musicButton}>
         {sheet === "music" && <>

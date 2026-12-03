@@ -25,6 +25,8 @@ async def execute_native(gateway, action, **params):
             "busy": "Команда уже выполняется.",
             "blocked": "Действие заблокировано профилем доступа.",
             "offline": "Устройство или исполнитель сейчас недоступны.",
+            "no-media": "На телевизоре нет активного плеера с доступным состоянием.",
+            "unsupported": "Текущий плеер телевизора не поддерживает эту команду.",
             "unconfirmed": "Исполнение пока не подтверждено. Автоматического повтора нет.",
         }
         raise HomeAssistantError(messages.get(str(exc), messages["unconfirmed"])) from exc

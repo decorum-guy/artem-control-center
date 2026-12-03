@@ -12,7 +12,7 @@ import { OperationalStatusSummary, RouteHeader, StatusText, WorkZone } from "../
 import { RogG703DetailControl } from "../../RogG703Controls";
 import { RogPsuControls } from "../../RogPsuControls";
 import { useInterfaceCopy } from "../../interfaceCopy";
-import { diagnosticsProblems, fetchDiagnosticsReport, useDiagnosticsReport } from "../../diagnosticsClient";
+import { diagnosticsOverview, fetchDiagnosticsReport, useDiagnosticsReport } from "../../diagnosticsClient";
 import {
   copyDiagnosticsText,
   diagnosticsFallbackCopyText,
@@ -165,21 +165,21 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
   const subjects = selectSystemServiceSubjects(snapshot.services);
   const { rog, rogPsu, runtime, update, backup, diagnostics } = subjects;
   const relevant = visibleSystemServices(subjects);
-  const attention = diagnosticsProblems(sharedDiagnostics, snapshot);
+  const { problems, attention, checking } = diagnosticsOverview(sharedDiagnostics, snapshot);
   const counts = countHealth(relevant);
-  const aggregateLabel = sharedDiagnostics.status === "checking"
+  const aggregateLabel = checking
     ? "Проверяем состояние"
     : !relevant.length
     ? "Состояние недоступно"
-    : attention!.length
-      ? `Требуют внимания · ${attention!.length}`
+    : attention.length
+      ? `Требуют внимания · ${attention.length}`
       : "В норме";
-  const aggregateTone = sharedDiagnostics.status === "checking"
+  const aggregateTone = checking
     ? "neutral"
     : !relevant.length
     ? "unavailable"
-    : attention!.length
-      ? problemTone(attention![0].state)
+    : attention.length
+      ? problemTone(attention[0].state)
       : "success";
 
   async function ensureReport(): Promise<DiagnosticsReport | null> {
@@ -218,46 +218,34 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
         statusLabel={aggregateLabel}
         tone={aggregateTone}
         detail={relevant.length
-          ? `${attention?.length ?? 0} текущих проблем · ${counts.healthy} системных сервисов в норме`
-          : (attention?.length ?? 0)
-            ? `${attention?.length ?? 0} текущих проблем`
+          ? `${attention.length} текущих проблем · ${counts.healthy} системных сервисов в норме`
+          : attention.length
+            ? `${attention.length} текущих проблем`
             : "Нет подтверждённых системных сервисов"}
-        attention={(attention?.length ?? 0) > 0}
+        attention={attention.length > 0}
         data-testid="system-aggregate-strip"
       />
 
       <section
-        className={`system-problem-surface${(attention?.length ?? 0) ? " system-problem-surface--attention" : ""}`}
+        className={`system-problem-surface${attention.length ? " system-problem-surface--attention" : ""}`}
         data-testid="system-problem-details"
         aria-label="Текущие проблемы"
       >
         <header className="system-problem-surface__header">
           <div>
             <p className="section-kicker">Проблемы и диагностика</p>
-            <h2>{sharedDiagnostics.status === "checking" ? "Проверяем диагностику" : (attention?.length ?? 0) ? `Требуют внимания · ${attention!.length}` : "Все системы в норме"}</h2>
+            <h2>{checking ? "Проверяем диагностику" : attention.length ? `Требуют внимания · ${attention.length}` : "Все системы в норме"}</h2>
           </div>
           <button type="button" onClick={() => void copyReport()} data-testid="copy-diagnostics">
             Скопировать диагностику
           </button>
         </header>
-        {sharedDiagnostics.status === "checking" ? <p className="system-problem-empty" role="status">Проверяем диагностику…</p> : (attention?.length ?? 0) ? (
+        {sharedDiagnostics.status === "checking" ? <p className="system-problem-empty" role="status">Проверяем диагностику…</p> : problems?.length ? (
           <div className="system-problem-list">
-            {attention!.map((item) => <ProblemRow key={item.id} problem={item} onEvidence={setSelectedProblem} />)}
+            {problems.map((item) => <ProblemRow key={item.id} problem={item} onEvidence={setSelectedProblem} />)}
           </div>
         ) : (
           <p className="system-problem-empty">Текущих проблем не обнаружено.</p>
-        )}
-        {sharedDiagnostics.report?.recentTransitions.some((item) => !item.current) && (
-          <div className="system-problem-history" data-testid="system-problem-history">
-            <p className="section-kicker">Недавние восстановления</p>
-            {sharedDiagnostics.report.recentTransitions.filter((item) => !item.current).slice(-4).reverse().map((item, index) => (
-              <div className="system-problem-history__row" key={`${item.problemId}-${item.observedAt}-${index}`}>
-                <span>{item.subsystem}</span>
-                <StatusText label="Восстановлено" tone="success" />
-                <time dateTime={item.observedAt}>{v3VisualSkinEnabled ? formatPanelDate(item.observedAt) : item.observedAt}</time>
-              </div>
-            ))}
-          </div>
         )}
         {copyState === "copied" && <p className="system-problem-feedback" role="status">Диагностика скопирована.</p>}
         {copyState === "fallback" && (
@@ -270,41 +258,57 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
         {sharedDiagnostics.status === "unavailable" && <p className="system-problem-feedback">Диагностика пока недоступна; показана последняя ограниченная сводка.</p>}
       </section>
 
+        {sharedDiagnostics.report?.recentTransitions.some((item) => !item.current) && (
+          <details className="system-problem-history" data-testid="system-problem-history">
+            <summary>История восстановленных подключений</summary>
+            {sharedDiagnostics.report.recentTransitions.filter((item) => !item.current).slice(-4).reverse().map((item, index) => (
+              <div className="system-problem-history__row" key={`${item.problemId}-${item.observedAt}-${index}`}>
+                <span>{item.subsystem}</span>
+                <StatusText label="Восстановлено" tone="success" />
+                <time dateTime={item.observedAt}>{v3VisualSkinEnabled ? formatPanelDate(item.observedAt) : item.observedAt}</time>
+              </div>
+            ))}
+          </details>
+        )}
+
       {selectedProblem?.technicalEvidence && <ProblemEvidenceSheet problem={selectedProblem} onClose={() => setSelectedProblem(null)} />}
 
       <section className="system-v2-zone-grid" data-testid="system-primary-zones" aria-label="Основные системные зоны">
-        {rog || rogPsu ? (
-          <ErrorBoundary title={rog?.title ?? rogPsu?.title ?? "Питание ASUS ROG"}>
-            <WorkZone className="system-primary-zone system-primary-zone--rog">
-              {rog && <RogG703DetailControl service={rog} />}
-              {rogPsu && <RogPsuControls service={rogPsu} />}
+        <div className="system-v2-zone-column">
+          {rog || rogPsu ? (
+            <ErrorBoundary title={rog?.title ?? rogPsu?.title ?? "Питание ASUS ROG"}>
+              <WorkZone className="system-primary-zone system-primary-zone--rog">
+                {rog && <RogG703DetailControl service={rog} />}
+                {rogPsu && <RogPsuControls service={rogPsu} />}
+              </WorkZone>
+            </ErrorBoundary>
+          ) : (
+            <WorkZone className="system-primary-zone system-primary-zone--missing" data-testid="system-rog-unavailable">
+              <Icon name="system" />
+              <strong>ASUS ROG G703GI</strong>
+              <StatusText label="Недоступен" tone="unavailable" />
+              <span>Интеграция не передала подтверждённое состояние.</span>
+            </WorkZone>
+          )}
+        </div>
+        <div className="system-v2-zone-column">
+          {homeServerMaintenanceVisible(snapshot.mode) && (
+            <ErrorBoundary title="Домашний сервер">
+              <WorkZone className="system-primary-zone system-primary-zone--home-assistant">
+                <HomeAssistantMaintenance />
+              </WorkZone>
+            </ErrorBoundary>
+          )}
+
+          <ErrorBoundary title="Системные действия">
+            <WorkZone className="system-primary-zone system-primary-zone--runtime">
+              <div className="system-runtime-workzone">
+                {runtime && <SystemRuntimeSnapshot service={runtime} />}
+                <RuntimeControls variant="system-v2" />
+              </div>
             </WorkZone>
           </ErrorBoundary>
-        ) : (
-          <WorkZone className="system-primary-zone system-primary-zone--missing" data-testid="system-rog-unavailable">
-            <Icon name="system" />
-            <strong>ASUS ROG G703GI</strong>
-            <StatusText label="Недоступен" tone="unavailable" />
-            <span>Интеграция не передала подтверждённое состояние.</span>
-          </WorkZone>
-        )}
-
-        {homeServerMaintenanceVisible(snapshot.mode) && (
-          <ErrorBoundary title="Домашний сервер">
-            <WorkZone className="system-primary-zone system-primary-zone--home-assistant">
-              <HomeAssistantMaintenance />
-            </WorkZone>
-          </ErrorBoundary>
-        )}
-
-        <ErrorBoundary title="Системные действия">
-          <WorkZone className="system-primary-zone system-primary-zone--runtime">
-            <div className="system-runtime-workzone">
-              {runtime && <SystemRuntimeSnapshot service={runtime} />}
-              <RuntimeControls variant="system-v2" />
-            </div>
-          </WorkZone>
-        </ErrorBoundary>
+        </div>
       </section>
 
       <section className="system-v2-lower-rows" data-testid="system-lower-rows" aria-label="Системные источники">
@@ -325,13 +329,13 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
           <dl className="system-details-sheet__facts">
             <div><dt>Системные сервисы</dt><dd>{relevant.length || "не получены"}</dd></div>
             <div><dt>Здоровые</dt><dd>{counts.healthy}</dd></div>
-            <div><dt>Требуют внимания</dt><dd>{attention?.length ?? "проверяем"}</dd></div>
+            <div><dt>Требуют внимания</dt><dd>{checking ? "проверяем" : attention.length}</dd></div>
             <div><dt>ROG</dt><dd>{rog ? healthLabel(rog.health) : "интеграция недоступна"}</dd></div>
             <div><dt>Питание ROG</dt><dd>{rogPsu ? healthLabel(rogPsu.health) : "источник не подключён"}</dd></div>
             <div><dt>Диагностика</dt><dd>{diagnostics.length || "нет"}</dd></div>
             <div><dt>Обновления</dt><dd>{update ? healthLabel(update.health) : "источник не подключён"}</dd></div>
             <div><dt>Backup</dt><dd>{backup ? healthLabel(backup.health) : "источник не подключён"}</dd></div>
-            <div><dt>Проблемы</dt><dd>{attention?.length ?? "проверяем"}</dd></div>
+            <div><dt>Проблемы</dt><dd>{checking ? "проверяем" : attention.length}</dd></div>
           </dl>
         </Sheet>
       )}

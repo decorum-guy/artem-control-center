@@ -20,7 +20,12 @@ from .tv_voice import CAPABILITY as TV_CAPABILITY
 COMMAND_EVENT = "artem_panel_native_command"
 RESULT_EVENT = "artem_panel_native_result"
 STATE_EVENT = "artem_panel_native_state"
-ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "volume-steps", "youtube-start", "vpn-connect", "asus-wake"}
+PLAYBACK_ACTIONS = {"media-pause", "media-play"}
+TARGET_ACTIONS = {"mute-set", *PLAYBACK_ACTIONS}
+TARGET_POLL_SECONDS = 0.15
+TARGET_COMPLETION_SECONDS = 32
+ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "volume-steps", "youtube-start", "vpn-connect", "asus-wake",
+           *PLAYBACK_ACTIONS}
 DEFERRED_ACTIONS = {"youtube-start", "vpn-connect", "asus-wake"}
 VOLUME_ACTIONS = {"volume-percent", "volume-steps"}
 ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -42,6 +47,10 @@ def parse_command(event: dict[str, Any], now: datetime) -> tuple[str, str, Nativ
     if not isinstance(action, str) or action not in ACTIONS:
         return None
     params = {key: value for key, value in data.items() if key not in {"request_id", "action"}}
+    if "receipt" in params:
+        if action not in TARGET_ACTIONS or params.pop("receipt") is not True:
+            return None
+        params["request_id"] = request_id
     if action == "asus-wake":
         return (request_id, action, None, fired) if not params else None
     try:
@@ -58,6 +67,7 @@ def tv_state(status: dict[str, Any]) -> dict[str, Any]:
     minimum, maximum = status.get("minVolume"), status.get("maxVolume")
     has_volume = (online and all(type(value) is int for value in (volume, minimum, maximum))
                   and 0 <= minimum < maximum <= 1000 and minimum <= volume <= maximum)
+    has_playback = online and controls.get("nativePlayback") is True
     apps = status.get("apps")
     has_youtube = isinstance(apps, list) and any(
         isinstance(app, dict) and app.get("id") == "youtube" for app in apps
@@ -65,6 +75,9 @@ def tv_state(status: dict[str, Any]) -> dict[str, Any]:
     return {
         "tv_online": online,
         "screen": screen if online and screen in ("on", "off") else None,
+        "playback_supported": has_playback,
+        "target_receipts_supported": online and controls.get("nativeTargetReceipts") is True,
+        "media_paused": status.get("mediaPaused") if has_playback and type(status.get("mediaPaused")) is bool else None,
         "volume_percent": round((volume - minimum) * 100 / (maximum - minimum), 4) if has_volume else None,
         "volume_steps_supported": has_volume and controls.get("nativeVolumeSteps") is True,
         "muted": status.get("muted") if online and type(status.get("muted")) is bool else None,
@@ -85,7 +98,7 @@ class AliceNativeDevices:
         self.enabled, self.subscribed, self.publish, self.clock = enabled, subscribed, publish, clock
         self._monitor: asyncio.Task | None = None
         self._jobs: dict[str, asyncio.Task] = {}
-        self._volume_reports: set[asyncio.Task] = set()
+        self._finished_reports: set[asyncio.Task] = set()
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._closed = False
 
@@ -101,8 +114,8 @@ class AliceNativeDevices:
         if request_id in self._seen:
             return
         running = self._jobs.get(group)
-        busy = running is not None and not running.done() and running not in self._volume_reports
-        if action in VOLUME_ACTIONS and len(self._volume_reports) >= 16:
+        busy = running is not None and not running.done() and running not in self._finished_reports
+        if (action in VOLUME_ACTIONS or (command and command.request_id)) and len(self._finished_reports) >= 16:
             busy = True
         # Bound in-flight publications even if an authenticated HA client floods the bus.
         self._seen[request_id] = None
@@ -127,11 +140,15 @@ class AliceNativeDevices:
         code, data = self.tv.invoke(command)
         outcome = data.get("outcome")
         if code != 200:
+            if code == 409 and command.action in PLAYBACK_ACTIONS and outcome in ("no-media", "unsupported"):
+                return outcome
             return outcome if outcome in ("busy", "offline") else "unconfirmed"
         if command.action in ("screen-on", "screen-off"):
             matched = outcome == "confirmed" and data.get("screen") == command.action.removeprefix("screen-")
         elif command.action == "mute-set":
             matched = outcome == "confirmed" and (data.get("audio") or {}).get("muted") is command.muted
+        elif command.action in PLAYBACK_ACTIONS:
+            matched = outcome == "confirmed" and data.get("mediaPaused") is (command.action == "media-pause")
         else:
             # The executor performs the absolute/relative conversion and compares
             # the observed stream index with its computed target under one lock.
@@ -142,6 +159,45 @@ class AliceNativeDevices:
         capability = ROG_G703_WAKE_ACTION if action == "asus-wake" else TV_CAPABILITY
         self.access.audit_capability(capability, result=f"alice-native:{action}:accepted", correlation_id=request_id)
         await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": "accepted"})
+
+    async def _start_target(self, command: NativeTVCommand, fired: datetime) -> str:
+        if not self._tv_allowed():
+            return "blocked"
+        if (self.clock() - fired).total_seconds() >= 1.5:
+            return "unconfirmed"
+        request_id = command.request_id
+        assert request_id is not None
+        target = command.muted if command.action == "mute-set" else command.action == "media-pause"
+        deadline = asyncio.get_running_loop().time() + TARGET_COMPLETION_SECONDS
+        code, result = await asyncio.to_thread(self.tv.invoke, command)
+        if code not in (200, 202):
+            outcome = result.get("outcome")
+            if outcome in {"offline", "busy", "unsupported", "no-media"}:
+                return outcome
+            if outcome != "unconfirmed" or result.get("reserved") is False:
+                return "unconfirmed"
+            code, result = await asyncio.to_thread(self.tv.receipt, request_id)
+        acknowledged = False
+        while not self._closed:
+            if (code in (200, 202) and result.get("requestId") == request_id
+                    and result.get("action") == command.action and result.get("target") is target):
+                outcome = result.get("outcome")
+                if outcome == "confirmed":
+                    return "confirmed" if result.get("observed") is target else "unconfirmed"
+                if outcome in {"offline", "busy", "unsupported", "no-media"}:
+                    return outcome
+                if outcome not in ("checking", "running", "accepted"):
+                    return "unconfirmed"
+                if outcome != "checking" and not acknowledged:
+                    await self._accepted(request_id, command.action)
+                    acknowledged = True
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            # A POST may have reached the device even if its response was lost.
+            # Only the private, ID-specific GET is allowed from this point.
+            await asyncio.sleep(TARGET_POLL_SECONDS)
+            code, result = await asyncio.to_thread(self.tv.receipt, request_id)
+        return "unconfirmed"
 
     async def _start_tv_job(self, request_id: str, action: str, fired: datetime) -> str:
         if not self._tv_allowed():
@@ -197,13 +253,16 @@ class AliceNativeDevices:
         self, request_id: str, action: str, command: NativeTVCommand | None, busy: bool, fired: datetime,
     ) -> None:
         outcome = "busy" if busy else "unconfirmed"
+        target_receipt = command is not None and command.request_id is not None
         try:
-            max_age = 1.5 if action in DEFERRED_ACTIONS else 4
+            max_age = 1.5 if action in DEFERRED_ACTIONS or target_receipt else 4
             if not busy and (self.clock() - fired).total_seconds() < max_age:
                 if command is None:
                     outcome = await self._wake_asus(request_id)
                 elif action in {"youtube-start", "vpn-connect"}:
                     outcome = await self._start_tv_job(request_id, action, fired)
+                elif target_receipt:
+                    outcome = await self._start_target(command, fired)
                 else:
                     outcome = await asyncio.to_thread(self._execute_tv, command, fired)
             capability = ROG_G703_WAKE_ACTION if command is None else TV_CAPABILITY
@@ -212,18 +271,18 @@ class AliceNativeDevices:
             LOGGER.warning("Native Alice device command failed", exc_info=False)
         LOGGER.info("Native Alice route %s %s", action, outcome)
         # HA may receive the correlated event before the publication request returns.
-        # Audio verification is complete, so the next batch can use the physical lock.
+        # The physical action has finished before its terminal report is delivered.
         task = asyncio.current_task()
-        if not busy and action in VOLUME_ACTIONS:
-            self._volume_reports.add(task)
+        if not busy and (action in VOLUME_ACTIONS or target_receipt):
+            self._finished_reports.add(task)
         try:
             await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": outcome})
             if not busy and not self._closed and (
-                action in DEFERRED_ACTIONS or action in VOLUME_ACTIONS and outcome == "confirmed"
+                action in DEFERRED_ACTIONS or action in PLAYBACK_ACTIONS or target_receipt or (action in VOLUME_ACTIONS and outcome == "confirmed")
             ):
                 await self._publish_state()
         finally:
-            self._volume_reports.discard(task)
+            self._finished_reports.discard(task)
 
     async def _publish(self, kind: str, payload: dict[str, Any]) -> None:
         try:
@@ -259,4 +318,4 @@ class AliceNativeDevices:
         if self._monitor is not None:
             self._monitor.cancel()
             await asyncio.gather(self._monitor, return_exceptions=True)
-        await asyncio.gather(*self._jobs.values(), *self._volume_reports, return_exceptions=True)
+        await asyncio.gather(*self._jobs.values(), *self._finished_reports, return_exceptions=True)

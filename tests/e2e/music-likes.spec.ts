@@ -196,3 +196,48 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
     });
   }
 }
+
+test("overview split heart opens beside its anchor and preserves each rating", async ({ page }) => {
+  test.skip(process.env.VITE_OVERVIEW_V2_ENABLED !== "true", "Overview V2");
+  const fixture = await likesFixture(page);
+  await page.route(/\/api\/v1\/snapshot(?:\?|$)/, async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    await route.fulfill({ json: { ...snapshot, stationPlayback: { status: "playing", coverPath: null, trackId: "123",
+      title: fixture.title, artist: "Тестовый исполнитель", observedAt: new Date().toISOString(), volume: .3 } } });
+  });
+  await page.goto("/overview?motion=reduced");
+  await unlockTouchLockIfNeeded(page);
+  const trigger = page.getByTestId("station-likes");
+  for (const [ya, yt] of [["liked","not_liked"],["liked","liked"],["not_liked","liked"],["not_liked","not_liked"],["checking","unavailable"]] as const) {
+    fixture.likes.yandex.state = ya;
+    fixture.likes.youtube.state = yt;
+    await wake(page);
+    await expect(trigger.locator('[data-provider="yandex"]')).toHaveAttribute("data-like-state", ya);
+    await expect(trigger.locator('[data-provider="youtube"]')).toHaveAttribute("data-like-state", yt);
+  }
+  for (const [width, height] of [[1280,720],[720,1280]]) {
+    await page.setViewportSize({width,height});
+    await trigger.scrollIntoViewIfNeeded();
+    await trigger.click();
+    const popup = page.getByTestId("station-likes-dialog");
+    await expect(popup).toBeVisible();
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const box = (await popup.boundingBox())!;
+    const anchor = (await trigger.boundingBox())!;
+    expect(anchor.width).toBeGreaterThanOrEqual(48);
+    expect(anchor.height).toBeGreaterThanOrEqual(48);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(box.y+box.height).toBeLessThanOrEqual(height);
+    expect(Math.abs(box.x+box.width-(anchor.x+anchor.width))).toBeLessThan(305);
+    await expect(popup.locator(".track-like-targets button")).toHaveCount(2);
+    await expect(popup).toContainText("Поставить лайк");
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  }
+  expect(fixture.likeRequests).toEqual([]);
+  expect(fixture.unexpectedWrites).toEqual([]);
+});

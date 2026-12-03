@@ -34,6 +34,11 @@ def event(action, key="a", **params):
     ("volume-steps", {"steps": [1], "relative": True}),
     ("volume-steps", {"steps": list(range(17))}),
     ("youtube-start", {"app": "untrusted"}),
+    ("media-play", {"muted": False}),
+    ("media-pause", {"target": "other-player"}),
+    ("media-pause", {"receipt": 1}),
+    ("mute-set", {"muted": False, "receipt": False}),
+    ("volume-percent", {"percent": 1, "relative": True, "receipt": True}),
     ("asus-wake", {"off": True}),
     ("asus-sleep", {}),
 ])
@@ -51,12 +56,23 @@ def test_tv_observation_preserves_zero_false_and_unknown():
     }
     assert tv_state(status) == {
         "tv_online": True, "screen": "off", "volume_percent": 0, "muted": False, "volume_steps_supported": False,
+        "playback_supported": False, "media_paused": None, "target_receipts_supported": False,
         "youtube_available": True, "vpn_available": True, "vpn_connected": False,
     }
     status["availability"] = "offline"
     assert tv_state(status)["screen"] is None
     assert tv_state(status)["muted"] is None
     assert not tv_state({"availability": "online", "screen": "off"})["tv_online"]
+
+
+@pytest.mark.parametrize(("observed", "expected"), [(False, False), (True, True), (None, None), (0, None)])
+def test_playback_observation_requires_an_online_capable_executor(observed, expected):
+    status = {"availability": "online", "controls": {"nativeHome": True, "nativePlayback": True},
+              "mediaPaused": observed, "screen": "off"}
+    assert tv_state(status)["media_paused"] is expected
+    status["availability"] = "offline"
+    assert tv_state(status)["media_paused"] is None
+    assert not tv_state(status)["playback_supported"]
 
 
 class Executor:
@@ -118,6 +134,28 @@ class Harness:
             self.reports.append((kind, payload["outcome"]))
 
 
+@pytest.mark.parametrize(("action", "code", "payload", "outcome"), [
+    ("media-pause", 200, {"outcome": "confirmed", "mediaPaused": True}, "confirmed"),
+    ("media-play", 200, {"outcome": "confirmed", "mediaPaused": False}, "confirmed"),
+    ("media-play", 200, {"outcome": "confirmed", "mediaPaused": True}, "unconfirmed"),
+    ("media-pause", 200, {"outcome": "confirmed", "mediaPaused": 1}, "unconfirmed"),
+    ("media-play", 409, {"outcome": "no-media"}, "no-media"),
+    ("media-play", 409, {"outcome": "unsupported"}, "unsupported"),
+    ("media-play", 503, {"outcome": "offline"}, "offline"),
+])
+def test_playback_uses_target_readback_and_receipt_once(action, code, payload, outcome):
+    async def check():
+        h = Harness()
+        h.tv.response = code, payload
+        h.bridge.handle(event(action))
+        h.bridge.handle(event(action))
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, outcome)]
+        assert h.tv.calls == [{"action": action}]
+        assert len(h.states) == 1
+    asyncio.run(check())
+
+
 def test_only_one_tv_write_for_duplicate_and_busy_requests():
     async def check():
         h = Harness()
@@ -132,6 +170,57 @@ def test_only_one_tv_write_for_duplicate_and_busy_requests():
         assert h.reports == [(RESULT_EVENT, "busy"), (RESULT_EVENT, "confirmed")]
         await h.bridge.close()
 
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(("final", "expected"), [
+    ({"outcome": "confirmed", "observed": False}, "confirmed"),
+    ({"outcome": "confirmed", "observed": 0}, "unconfirmed"),
+    ({"outcome": "unsupported", "reserved": False}, "unsupported"),
+])
+def test_target_acceptance_requires_matching_reservation_and_boolean(monkeypatch, final, expected):
+    async def check():
+        h = Harness()
+        key = "a" * 32
+        proof = {"requestId": key, "action": "media-play", "target": False}
+        h.tv.response = 503, {"outcome": "unconfirmed"}
+        observations = [
+            {"requestId": "b" * 32, "outcome": "running", "action": "media-play", "target": False},
+            {**proof, "outcome": "accepted", "action": "media-pause"},
+            {**proof, "outcome": "confirmed", "observed": True, "target": True},
+            {**proof, "outcome": "checking"},
+            {**proof, **final},
+        ]
+        def read(request_id):
+            assert request_id == key
+            return 200, observations.pop(0)
+        h.tv.receipt = read
+        h.bridge.handle(event("media-play", receipt=True))
+        h.bridge.handle(event("media-play", receipt=True))
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, expected)] and not observations
+        assert h.tv.calls == [{"action": "media-play", "request_id": key}]
+        await h.bridge.close()
+    monkeypatch.setattr("panel_agent.alice_native_devices.TARGET_POLL_SECONDS", 0)
+    asyncio.run(check())
+
+
+def test_missing_executor_receipt_expires_without_another_post(monkeypatch):
+    async def check():
+        h = Harness()
+        h.tv.response = 503, {"outcome": "unconfirmed"}
+        reads = []
+        def absent(request_id):
+            reads.append(request_id)
+            return 404, {"outcome": "unknown"}
+        h.tv.receipt = absent
+        h.bridge.handle(event("mute-set", muted=True, receipt=True))
+        await asyncio.wait_for(h.bridge._jobs["tv"], 1)
+        assert reads and set(reads) == {"a" * 32}
+        assert len(h.tv.calls) == 1 and h.reports == [(RESULT_EVENT, "unconfirmed")]
+        await h.bridge.close()
+    monkeypatch.setattr("panel_agent.alice_native_devices.TARGET_COMPLETION_SECONDS", .04)
+    monkeypatch.setattr("panel_agent.alice_native_devices.TARGET_POLL_SECONDS", .005)
     asyncio.run(check())
 
 

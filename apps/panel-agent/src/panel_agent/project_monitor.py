@@ -162,7 +162,7 @@ class DeclarativeProjectMonitor:
         self._action_availability_provider = action_availability_provider
         self._targets = self._build_targets(registry)
         self._services: Dict[str, ServiceSnapshot] = {
-            target.snapshot_id: self._unavailable(target, "Health endpoint not configured")
+            target.snapshot_id: self._initial_snapshot(target)
             for target in self._targets
         }
         self._last_success: Dict[str, tuple[ServiceSnapshot, float, str]] = {}
@@ -578,6 +578,15 @@ class DeclarativeProjectMonitor:
 
     def _failed(self, target: _MonitorTarget) -> ServiceSnapshot:
         return self._unavailable(target, "Health endpoint unavailable")
+
+    def _initial_snapshot(self, target: _MonitorTarget) -> ServiceSnapshot:
+        _, endpoint = _resolve_endpoint(target.monitor.url_env)
+        if endpoint is None:
+            return self._unavailable(target, "Health endpoint not configured")
+        snapshot = self._unavailable(target, "Ожидаем первую проверку подключения")
+        snapshot.health = "stale"
+        snapshot.data["initialHealthCheckPending"] = True
+        return snapshot
 
     def _unavailable(self, target: _MonitorTarget, summary: str) -> ServiceSnapshot:
         if target.monitor.adapter == "avalar":

@@ -310,7 +310,9 @@ class StationPlaybackCollector:
                      volume: float | None = None) -> None:
         if status == "playing" and self.state is not None and self.state.status == "paused":
             self.track = self.previous_track = None
+        previous_metadata = (self.track.duration, self.track.album) if self.track else None
         self._observe_track(status, title, artist, track_key, duration, album)
+        metadata = (self.track.duration, self.track.album) if self.track else None
         identity = track_key if track_key is not None or title is None else repr((title, artist))
         retention_changed = self.on_state(status, identity) if self.on_state else False
         self.cover_url = cover
@@ -327,7 +329,7 @@ class StationPlaybackCollector:
         self.state = StationPlayback.model_validate({**content, "observedAt": observed_at})
         if self.on_playback_progress is not None and status in {"stale", "auth_required"}:
             self.on_playback_progress(status, None, None, None)
-        if self.on_change is not None and (playback_changed or retention_changed):
+        if self.on_change is not None and (playback_changed or retention_changed or metadata != previous_metadata):
             await self.on_change()
 
     def _observe_track(

@@ -27,7 +27,16 @@ POWER = {"on": bytes.fromhex("7e 04 04 f0 00 01 ff 00 ef"), "off": bytes.fromhex
 SCAN_SECONDS = 4
 ATTEMPT_SECONDS = 14
 RETRY_SECONDS = 5
-HEALTHY_PROBE_SECONDS = 15
+HEALTHY_PROBE_SECONDS = 120
+MAX_RETRY_SECONDS = 300
+
+
+class StripNotAdvertising(OSError):
+    """The configured controller did not advertise in the scan window."""
+
+
+class UnexpectedProfile(OSError):
+    """The pinned device did not expose its verified write characteristic."""
 
 
 class DeliveryUncertain(Exception):
@@ -77,13 +86,16 @@ async def exchange(address: str, packet: bytes | None, before_write: Callable[[]
         async with asyncio.timeout(ATTEMPT_SECONDS):
             device = await BleakScanner.find_device_by_filter(matches, timeout=SCAN_SECONDS)
             if device is None:
-                raise OSError("Target did not advertise")
+                raise StripNotAdvertising
+            if packet is None:
+                # Presence only. Opening GATT repeatedly for monitoring churns the Windows BLE stack.
+                return
             async with BleakClient(device, timeout=8) as client:
                 service = client.services.get_service(SERVICE)
                 writer = service.get_characteristic(WRITE) if service else None
                 reader = service.get_characteristic(NOTIFY) if service else None
                 if writer is None or "write-without-response" not in writer.properties or reader is None:
-                    raise OSError("Unexpected GATT profile")
+                    raise UnexpectedProfile
                 if packet is not None:
                     before_write()
                     attempted_write = True
@@ -105,6 +117,8 @@ class BleStripManager:
         self.changed: Callable[[], Awaitable[object]] | None = None
         self.available = False
         self.checked_at: str | None = None
+        self.last_error: str | None = None
+        self.failures = 0
         self._probe: asyncio.Task | None = None
         self._wake = asyncio.Event()
         self._next_probe_at = 0.0
@@ -119,10 +133,18 @@ class BleStripManager:
             await asyncio.gather(self._probe, return_exceptions=True)
             self._probe = None
 
-    async def _link(self, available: bool) -> None:
-        self.available = available
+    async def _link(self, available: bool, error: Exception | None = None, *, probe=False) -> None:
+        now = datetime.now(timezone.utc)
+        recent = self.checked_at and (now - datetime.fromisoformat(self.checked_at)).total_seconds() <= HEALTHY_PROBE_SECONDS + 25
+        # A single missed advertisement between radio windows does not prove a disconnect.
+        missed_once = not available and probe and isinstance(error, StripNotAdvertising) and not self.failures and recent
+        self.available = bool(available or missed_once)
+        self.failures = 0 if available else min(12, self.failures + 1)
+        self.last_error = (None if available else "ble_not_advertising" if isinstance(error, StripNotAdvertising)
+                           else "ble_profile_mismatch" if isinstance(error, UnexpectedProfile)
+                           else "ble_write_uncertain" if isinstance(error, DeliveryUncertain) else "ble_link_failed")
         if available:
-            self.checked_at = datetime.now(timezone.utc).isoformat()
+            self.checked_at = now.isoformat()
         if self.changed:
             await self.changed()
 
@@ -134,11 +156,11 @@ class BleStripManager:
                 if clock() >= self._next_probe_at:
                     try:
                         await self.transport(self.address, None, lambda: None)
-                    except Exception:
-                        await self._link(False)
+                    except Exception as exc:
+                        await self._link(False, exc, probe=True)
                     else:
                         await self._link(True)
-                    delay = HEALTHY_PROBE_SECONDS if self.available else RETRY_SECONDS
+                    delay = HEALTHY_PROBE_SECONDS if not self.failures else min(MAX_RETRY_SECONDS, RETRY_SECONDS * 2 ** (self.failures - 1))
                     self._next_probe_at = clock() + delay
                 delay = max(0.0, self._next_probe_at - clock())
             try:
@@ -153,9 +175,9 @@ class BleStripManager:
                 await self.transport(self.address, command.packet(), lambda: allow(False))
             except HTTPException:
                 raise
-            except Exception:
+            except Exception as exc:
                 self._next_probe_at = asyncio.get_running_loop().time() + RETRY_SECONDS
-                await self._link(False)
+                await self._link(False, exc)
                 self._wake.set()
                 raise
             await self._link(True)
@@ -163,14 +185,25 @@ class BleStripManager:
                 "requested": command.model_dump(exclude_none=True)}
 
     def snapshot(self) -> ServiceSnapshot:
-        summary = "BLE доступна" if self.available else "Поиск BLE-ленты"
+        summary = "Лента доступна по Bluetooth" if self.available else {
+            "ble_not_advertising": "Samsung пока не видит Bluetooth-сигнал ленты. Поиск повторится автоматически.",
+            "ble_profile_mismatch": "Лента обнаружена, но её профиль Bluetooth не поддерживает управление.",
+            "ble_link_failed": "Samsung не установил Bluetooth-соединение с лентой.",
+            "ble_write_uncertain": "Подтверждения отправки команды по Bluetooth нет.",
+        }.get(self.last_error, "Samsung ищет ленту по Bluetooth")
+        recently_seen = self.available and self.failures > 0
+        first_scan_pending = self.checked_at is None and self.last_error is None
+        if recently_seen:
+            summary = "Лента недавно была на связи. Samsung проверяет Bluetooth-сигнал."
         return ServiceSnapshot(
             id=SERVICE_ID, title="Лента в спальне", dataContract="home.light-strip.v1",
-            health="healthy" if self.available else "offline", source="live" if self.available else "unavailable",
+            health="healthy" if self.available else "stale" if first_scan_pending else "offline",
+            source="cached" if recently_seen else "live" if self.available else "unavailable",
             summary=summary,
             presentation=ServicePresentation(category="home-device", group="Home infrastructure",
                                              overview="quick-control", priority=75, environment="home"),
-            data={"provider": "ble", "available": self.available, "state": "unknown", "observedAt": self.checked_at},
+            data={"provider": "ble", "available": self.available, "state": "unknown", "lastError": self.last_error,
+                  "observedAt": self.checked_at, "initialHealthCheckPending": first_scan_pending},
         )
 
 

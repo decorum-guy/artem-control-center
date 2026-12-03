@@ -4,13 +4,22 @@ import { HA_UPDATE_CORE } from "../../apps/dashboard/src/homeAssistantMaintenanc
 
 test.skip(process.env.VITE_V2_VISUAL_SHELL !== "true", "Maintenance is available in the production shell");
 
-async function prepare(page: Page, allowed = true) {
+async function prepare(page: Page, allowed = true, withAsus = false) {
   const sample: DashboardSnapshot = await (await page.request.get("/api/v1/snapshot?scenario=ha-healthy")).json();
   sample.mode = "production";
+  if (withAsus) {
+    sample.services = sample.services.filter(s => s.id !== "rog_g703gi" && s.dataContract !== "system.rog-g703-psu.v1");
+    const source = sample.services[0];
+    sample.services.push(
+      { ...source, id: "rog_g703gi", title: "ASUS", dataContract: "system.rog-g703.v1", enabled: true },
+      { ...source, id: "rog_g703_psu", title: "Питание ASUS", dataContract: "system.rog-g703-psu.v1", enabled: true,
+        data: { mode: "unavailable", psu1: { state: "unavailable" }, psu2: { state: "unavailable" } } }
+    );
+  }
   const service = sample.services.find(item => item.id === "home-assistant")!;
   service.health = "degraded";
   Object.assign(service.data, { maintenanceTarget: "homeAssistant" });
-  await page.route("**/api/v1/snapshot?*", route => route.fulfill({ json: sample }));
+  await page.route(/\/api\/v1\/snapshot(?:\?|$)/, route => route.fulfill({ json: sample }));
   await page.route("**/api/v1/events", route => route.abort());
   await page.route("**/api/v1/access", route => route.fulfill({ json: {
     baseProfile: allowed ? "full" : "read_only", effectiveProfile: allowed ? "full" : "read_only", capabilities: {}
@@ -135,5 +144,31 @@ test("a custom image keeps a separately confirmed update without promising a rel
   const modal = page.getByTestId("action-confirmation");
   await expect(modal).toContainText("Docker Compose");
   await modal.getByRole("button", { name: "Отмена" }).click();
+  expect(trace.writes).toEqual([]);
+});
+
+test("ASUS host and its power supplies stay inside their column while the System page scrolls", async ({ page }) => {
+  const trace = await prepare(page, true, true);
+  await page.goto("/system");
+  const rog = page.locator(".system-primary-zone--rog");
+  await expect(rog.locator(".system-rog-detail")).toBeVisible();
+  await expect(rog.locator(".rog-psu-controls")).toBeVisible();
+  for (const [width,height] of [[1280,720],[720,1280]]) {
+    await page.setViewportSize({width,height});
+    await page.getByTestId("system-lower-rows").scrollIntoViewIfNeeded();
+    await rog.scrollIntoViewIfNeeded();
+    const geometry = await rog.evaluate(node => {
+      const host=node.querySelector(".system-rog-detail")!.getBoundingClientRect();
+      const power=node.querySelector(".rog-psu-controls")!.getBoundingClientRect();
+      return { overflow: node.scrollHeight-node.clientHeight, inside: node.getBoundingClientRect().bottom-power.bottom,
+        overlap: host.bottom-power.top, emptySpace: host.height - node.querySelector(".system-rog-detail__header")!.getBoundingClientRect().height
+          -node.querySelector(".system-rog-detail__footer")!.getBoundingClientRect().height
+          -node.querySelector(".system-rog-detail__state")!.getBoundingClientRect().height };
+    });
+    expect(geometry.overflow).toBeLessThanOrEqual(2);
+    expect(geometry.inside).toBeGreaterThanOrEqual(-1);
+    expect(geometry.overlap).toBeLessThanOrEqual(1);
+    expect(geometry.emptySpace).toBeLessThan(80);
+  }
   expect(trace.writes).toEqual([]);
 });

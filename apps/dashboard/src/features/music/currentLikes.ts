@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 export type CurrentLikeState = "liked" | "not_liked" | "unknown" | "checking"
   | "unavailable" | "auth_required" | "no_match" | "ambiguous";
@@ -46,66 +46,93 @@ export const likeStateLabels: Record<CurrentLikeState, string> = {
   ambiguous: "Нужно выбрать запись"
 };
 
-/** The agent owns provider reads, account generations and its shared TTL cache. */
-export function useCurrentLikes(trackId: string | null, operationKey: string) {
-  const [data, setData] = useState<CurrentLikes | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [refreshRevision, setRefreshRevision] = useState(0);
-  const requests = useRef(0);
-  const refresh = useCallback(() => setRefreshRevision(value => value + 1), []);
 
-  useEffect(() => {
-    const sequence = ++requests.current;
-    const controller = new AbortController();
-    let timer: number | undefined;
-    let timeout: number | undefined;
-    let reading = false;
+type Snapshot = { data: CurrentLikes | null; failed: boolean };
+const empty: Snapshot = { data: null, failed: false };
+let snapshot = empty;
+const listeners = new Set<() => void>();
+let owners = 0;
+let activeTrack: string | null = null;
+let controller: AbortController | null = null;
+let timer: number | undefined;
+let epoch = 0;
 
-    async function poll() {
-      if (controller.signal.aborted || !trackId) return;
-      if (document.hidden || reading) {
-        timer = window.setTimeout(poll, 3000);
-        return;
-      }
-      reading = true;
-      const request = new AbortController();
-      const abort = () => request.abort();
-      controller.signal.addEventListener("abort", abort, { once: true });
-      timeout = window.setTimeout(abort, 8000);
-      let delay = 3000;
-      try {
-        const response = await fetch("/api/v1/music/current-likes", { cache: "no-store", signal: request.signal });
-        if (!response.ok) throw new Error("Likes read failed");
-        const next = readCurrentLikes(await response.json());
-        if (request.signal.aborted) throw new Error("Likes read timed out");
-        if (controller.signal.aborted || sequence !== requests.current) return;
-        // A newer account/track generation replaces the complete pair atomically.
-        // A response for a different track must also hide the old pair immediately.
-        setData(next);
-        setFailed(false);
-        if (next.yandex.state === "checking" || next.youtube.state === "checking") delay = 1000;
-      } catch {
-        if (!controller.signal.aborted && sequence === requests.current) setFailed(true);
-      } finally {
-        window.clearTimeout(timeout);
-        controller.signal.removeEventListener("abort", abort);
-        reading = false;
-        if (!controller.signal.aborted) timer = window.setTimeout(poll, delay);
-      }
+function publish(next: Snapshot) {
+  snapshot = next;
+  listeners.forEach(fn => fn());
+}
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+function stop() {
+  epoch++;
+  window.clearTimeout(timer);
+  controller?.abort();
+  controller = null;
+}
+async function poll() {
+  if (!activeTrack || document.hidden || !owners || controller) return;
+  const revision = epoch;
+  const request = controller = new AbortController();
+  const timeout = window.setTimeout(() => request.abort(), 8000);
+  let delay = 3000;
+  try {
+    const response = await fetch("/api/v1/music/current-likes", { cache: "no-store", signal: request.signal });
+    if (!response.ok) throw new Error("Likes unavailable");
+    const next = readCurrentLikes(await response.json());
+    if (revision !== epoch) return;
+    if (request.signal.aborted) throw new Error("Likes read timed out");
+    publish({ data: next.trackId === activeTrack ? next : null, failed: false });
+    if (next.yandex.state === "checking" || next.youtube.state === "checking") delay = 1000;
+  } catch {
+    if (revision === epoch) publish({ data: snapshot.data, failed: true });
+  } finally {
+    window.clearTimeout(timeout);
+    if (revision === epoch) {
+      controller = null;
+      timer = window.setTimeout(poll, delay);
     }
-
-    const onVisible = () => { if (!document.hidden) refresh(); };
-    document.addEventListener("visibilitychange", onVisible);
+  }
+}
+function refresh() {
+  stop();
+  void poll();
+}
+function visibility() {
+  if (document.hidden) stop();
+  else refresh();
+}
+function retain(trackId: string | null) {
+  if (++owners === 1) document.addEventListener("visibilitychange", visibility);
+  if (trackId && activeTrack !== trackId) {
+    stop();
+    activeTrack = trackId;
+    publish(empty);
     void poll();
-    return () => {
-      requests.current++;
-      controller.abort();
-      window.clearTimeout(timer);
-      window.clearTimeout(timeout);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [trackId, operationKey, refreshRevision, refresh]);
+  }
+  return () => {
+    if (--owners === 0) {
+      stop();
+      activeTrack = null;
+      publish(empty);
+      document.removeEventListener("visibilitychange", visibility);
+    }
+  };
+}
+export function useCurrentLikes(trackId: string | null, operationKey = "") {
+  const view = useSyncExternalStore(subscribe, () => snapshot, () => empty);
+  useEffect(() => trackId ? retain(trackId) : undefined, [trackId]);
+  const lastOperation = useRef(operationKey);
+  useEffect(() => {
+    if (lastOperation.current !== operationKey && trackId === activeTrack) refresh();
+    lastOperation.current = operationKey;
+  }, [operationKey, trackId]);
+  const matching = trackId && view.data?.trackId === trackId ? view.data : null;
+  return { data: matching, failed: matching !== null && view.failed, unavailable: view.failed, refresh };
+}
 
-  const matching = trackId && data?.trackId === trackId ? data : null;
-  return { data: matching, failed: matching !== null && failed, unavailable: failed, refresh };
+// The shell keeps warming the same store as routes and dialogs mount/unmount.
+export function useStationLikes(trackId: string | null) {
+  useEffect(() => trackId ? retain(trackId) : undefined, [trackId]);
 }

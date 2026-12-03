@@ -13,7 +13,7 @@ import { planningModuleForRoute, planningNavigationModules } from "./planningMod
 import { InteractionLockControl, InteractionLockStatus } from "./InteractionLock";
 import { problemTone } from "./problemModel";
 import { useInterfaceCopy } from "./interfaceCopy";
-import { diagnosticsProblems, useDiagnosticsReport } from "./diagnosticsClient";
+import { diagnosticsOverview, useDiagnosticsReport } from "./diagnosticsClient";
 import type { InterfaceCopyField } from "@artem/contracts";
 import { Sheet } from "./Sheet";
 import { usePortraitViewport } from "./viewportLayout";
@@ -149,8 +149,8 @@ function LegacyProductShell({
   const { copy } = useInterfaceCopy();
   const [now, setNow] = useState(() => new Date());
   const diagnostics = useDiagnosticsReport({ revision: snapshot.revision, fixtureScenario: snapshot.fixtureScenario });
-  const currentProblems = diagnosticsProblems(diagnostics, snapshot);
-  const attentionCount = currentProblems?.length ?? 0;
+  const { attention, checking } = diagnosticsOverview(diagnostics, snapshot);
+  const attentionCount = attention.length;
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
@@ -211,7 +211,7 @@ function LegacyProductShell({
               onClick={() => onNavigate("/system")}
             >
               <i aria-hidden="true" />
-              {diagnostics.status === "checking" ? "Проверяем состояние" : attentionCount ? `${attentionCount} требуют внимания` : diagnostics.status === "unavailable" ? "Диагностика недоступна" : "Системы в норме"}
+              {checking ? "Проверяем состояние" : attentionCount ? `${attentionCount} требуют внимания` : diagnostics.status === "unavailable" ? "Диагностика недоступна" : "Системы в норме"}
             </button>
             <button
               className="settings-shortcut"
@@ -374,22 +374,22 @@ function V2ProductShell({
   }, [portrait, navigationOpen]);
   const [now, setNow] = useState(() => new Date());
   const diagnostics = useDiagnosticsReport({ revision: snapshot.revision, fixtureScenario: snapshot.fixtureScenario });
-  const currentProblems = diagnosticsProblems(diagnostics, snapshot);
-  const attentionCount = currentProblems?.length ?? 0;
+  const { attention, checking } = diagnosticsOverview(diagnostics, snapshot);
+  const attentionCount = attention.length;
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
 
-  const systemLabel = diagnostics.status === "checking"
+  const systemLabel = checking
     ? "Проверяем состояние"
     : attentionCount
     ? `${attentionCount} требуют внимания`
     : diagnostics.status === "unavailable" ? "Диагностика недоступна" : "Системы в норме";
 
-  const systemTone = attentionCount ? problemTone(currentProblems![0].state) : diagnostics.status === "ready" ? "success" : "neutral";
-  const shortSystem = diagnostics.status === "checking" ? "Проверка" : attentionCount ? `Внимание · ${attentionCount}` : diagnostics.status === "unavailable" ? "Нет данных" : "В норме";
+  const systemTone = attentionCount ? problemTone(attention[0].state) : !checking && diagnostics.status === "ready" ? "success" : "neutral";
+  const shortSystem = checking ? "Проверка" : attentionCount ? `Внимание · ${attentionCount}` : diagnostics.status === "unavailable" ? "Нет данных" : "В норме";
   const dateLabel = now.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
   return (
     <div className="v2-shell" data-testid="v2-shell" data-viewport-layout={portrait ? "portrait" : "landscape"}>

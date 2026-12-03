@@ -129,7 +129,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
       const artwork = card.getByTestId("station-artwork-slot");
       const speaker = artwork.locator(".station-mini-widget__speaker");
       const neighbor = page.locator('[data-widget-type="system.health-summary"]').first();
-      await expect(card.getByRole("button", { name: /Музыка/ })).toBeVisible();
+      await expect(card.getByRole("button", { name: "🎵 Музыка", exact: true })).toBeVisible();
       await expect(neighbor).toBeVisible();
       const bounds = await gridBounds(card);
       const neighborBounds = await gridBounds(neighbor);

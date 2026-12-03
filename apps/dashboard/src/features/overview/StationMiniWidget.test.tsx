@@ -62,9 +62,11 @@ describe("Station Mini 2 Overview widget", () => {
 
   it("keeps all seven typed controls, the Music action, and edit-mode non-interactivity", () => {
     const html = renderToStaticMarkup(<StationMiniWidget interactive={false} />);
-    for (const label of ["Play", "Pause", "Volume down", "Volume up", "Previous track", "Next track", "Like current track"]) {
+    for (const label of ["Play", "Pause", "Volume down", "Volume up", "Previous track", "Next track"]) {
       expect(html).toContain(`aria-label="${label}"`);
     }
+    expect(html).toContain('aria-label="Лайки текущей песни. Яндекс Музыка');
+    expect(html).toContain('aria-haspopup="dialog"');
     expect(STATION_ACTIONS).toHaveLength(7);
     expect(html.match(/<button[^>]*aria-label=/g)).toHaveLength(7);
     expect(html.match(/<button[^>]*disabled=""/g)).toHaveLength(8);

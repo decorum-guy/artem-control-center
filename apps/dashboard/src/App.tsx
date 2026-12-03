@@ -1,3 +1,4 @@
+import { useStationLikes } from "./features/music/currentLikes";
 import { MusicPage } from "./features/music/MusicPage";
 import { flushSync } from "react-dom";
 import { SelectField } from "./ui/SelectField";
@@ -122,6 +123,8 @@ export function App() {
       "full"
     )
   );
+  const stationState = snapshot?.stationPlayback;
+  useStationLikes(stationState?.status === "playing" || stationState?.status === "paused" ? stationState.trackId ?? null : null);
   const jarvisEnabled = snapshot?.jarvisEnabled === true;
   const [jarvisVisible, setJarvisVisible] = useState(readStoredJarvisVisible);
   const [kiosk, setKiosk] = useState(false);
