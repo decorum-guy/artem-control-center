@@ -45,12 +45,19 @@ class CurrentTrackLikes:
             return None
         return self.station.displayed_track(track.source_id, self.clock())
 
-    def _key(self, track):
+    @staticmethod
+    def _track_context(track):
+        return (track.source_id, track.generation, track.title, track.artist, track.duration, track.album) if track else None
+
+    def _provider_version(self, name):
+        if name == "yandex":
+            return self.yandex.version() if self.yandex else None
         provider = self.music.provider if self.music else None
         version = getattr(provider, "version", None)
-        return ((track.source_id, track.generation, track.title, track.artist, track.duration, track.album)
-                if track else None, self.yandex.version() if self.yandex else None,
-                version() if callable(version) else version)
+        return version() if callable(version) else version
+
+    def _key(self, track):
+        return self._track_context(track), self._provider_version("yandex"), self._provider_version("youtube")
 
     def invalidate(self, name):
         self.epochs[name] += 1
@@ -138,11 +145,17 @@ class CurrentTrackLikes:
 
     def publish(self, name, track, version, result):
         now = self._track()
-        key = self._key(now)
-        if now and key == self.context and key[1 if name == "yandex" else 2] == version and track_key(now) == track_key(track):
-            self.epochs[name] += 1
-            self.pending.pop(name, None)
-            self._display(name, result)
+        if now is None or self.context is None or now.started_at != track.started_at:
+            return
+        captured = self._track_context(track)
+        if captured != self.context[0] or captured != self._track_context(now):
+            return
+        provider_index = 1 if name == "yandex" else 2
+        if version != self.context[provider_index] or version != self._provider_version(name):
+            return
+        self.epochs[name] += 1
+        self.pending.pop(name, None)
+        self._display(name, result)
 
     async def _read_stage(self, name, key, read, *, force=False):
         failures = self.failures[name]

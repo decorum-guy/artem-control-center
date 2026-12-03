@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import pytest
 
 from panel_agent.music_likes import CurrentTrackLikes, RATING_TTL
 from panel_agent.music_matching import Candidate
@@ -328,24 +331,29 @@ def test_warming_latest_only_and_restart_reuses_verified_account_cache(tmp_path)
     asyncio.run(run())
 
 
-def test_independent_readback_published_before_music_library_check(tmp_path):
+async def setup_writers(tmp_path):
     from panel_agent.access_policy import AccessPolicyStore
     from panel_agent.music_save import MusicSave
     from panel_agent.music_library import MusicLibrary
 
+    station, ya, yt, old, clock, _ = setup()
+    await old.close()
+    ya.liked.clear()
+    access = AccessPolicyStore(tmp_path / "access.json")
+    access.set_profile("standard")
+    save = MusicSave(station, yt, target="media_player.fixture", access=lambda: access,
+                     writes=lambda: True, clock=lambda: clock[0])
+    lib = MusicLibrary(station, ya, None, access=lambda: access, writes=lambda: True,
+                       paired_track=save.paired_track)
+    reader = lib.current_likes = CurrentTrackLikes(station, ya, save, clock=lambda: clock[0])
+    station.on_change = reader.on_playback_change
+    save.on_new_like = lib.invalidate_youtube_likes
+    return station, ya, yt, reader, save, lib
+
+
+def test_independent_readback_published_before_music_library_check(tmp_path):
     async def run():
-        station, ya, yt, old, clock, _ = setup()
-        await old.close()
-        ya.liked.clear()
-        access = AccessPolicyStore(tmp_path / "access.json")
-        access.set_profile("standard")
-        save = MusicSave(station, yt, target="media_player.fixture", access=lambda: access,
-                         writes=lambda: True, clock=lambda: clock[0])
-        lib = MusicLibrary(station, ya, None, access=lambda: access, writes=lambda: True,
-                           paired_track=save.paired_track)
-        reader = lib.current_likes = CurrentTrackLikes(station, ya, save, clock=lambda: clock[0])
-        station.on_change = reader.on_playback_change
-        save.on_new_like = lib.invalidate_youtube_likes
+        station, ya, yt, reader, save, lib = await setup_writers(tmp_path)
         verifying, release = asyncio.Event(), asyncio.Event()
         writes = []
         async def rate(session, candidate):
@@ -375,5 +383,77 @@ def test_independent_readback_published_before_music_library_check(tmp_path):
         await settle(reader)
         assert writes == ["youtube", "yandex"] and yt.ratings == ya.reads == 2
         assert save.paired_track(SONG.video_id) == "1"
+        await reader.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider", ["yandex", "youtube"])
+def test_confirmed_write_survives_other_account_rotation_before_projection(tmp_path, provider):
+    async def run():
+        station, ya, yt, reader, save, lib = await setup_writers(tmp_path)
+        await observe(station)
+        await settle(reader)
+        assert reader.projection()[provider]["state"] == "not_liked"
+
+        if provider == "yandex":
+            async def like(uid, identity, may_send):
+                assert may_send()
+                ya.liked.add(identity)
+                yt.current = b"replacement-youtube-account"
+                return True
+
+            ya.like_track = AsyncMock(side_effect=like)
+            assert await lib.like_captured(station.track, ya.version()) == {"status": "liked"}
+            write = ya.like_track
+        else:
+            async def rate(session, candidate):
+                assert candidate.video_id == SONG.video_id
+                yt.value = "like"
+                ya.current = (2, 2)
+
+            yt.rate = AsyncMock(side_effect=rate)
+            yt.liked = AsyncMock(return_value=True)
+            save.start_manual("1")
+            await save.task
+            assert save.projection()["operation"]["status"] == "in_music"
+            write = yt.rate
+
+        assert reader.projection()[provider]["state"] == "liked"
+        await settle(reader)
+        assert reader.projection()[provider]["state"] == "liked"
+        assert (ya.reads if provider == "yandex" else yt.ratings) == 2
+        write.assert_awaited_once()
+        await reader.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("provider", ["yandex", "youtube"])
+@pytest.mark.parametrize("changed", ["track", "replayed_track", "own_account"])
+def test_late_publication_cannot_replace_current_observation(provider, changed):
+    async def run():
+        station, ya, yt, reader, clock, _ = setup()
+        ya.liked.clear()
+        await observe(station)
+        captured = station.track
+        version = (ya if provider == "yandex" else yt).version()
+        reader.projection()
+        await settle(reader)
+        if changed in {"track", "replayed_track"}:
+            await observe(station, "2")
+            if changed == "replayed_track":
+                clock[0] += timedelta(seconds=1)
+                await observe(station, "1")
+        elif provider == "yandex":
+            ya.current = (2, 2)
+        else:
+            yt.current = b"new-account"
+
+        # Test before and after the UI has seen the changed context.
+        for _ in range(2):
+            reader.publish(provider, captured, version, ("liked", NOW.isoformat()))
+            assert reader.results[provider]["state"] == "not_liked"
+            reader.projection()
+            await settle(reader)
+        assert reader.projection()[provider]["state"] == "not_liked"
         await reader.close()
     asyncio.run(run())
