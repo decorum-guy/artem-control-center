@@ -276,9 +276,9 @@ async def test_preflight_refusal_never_acknowledges_execution(bench, monkeypatch
     elif reason == "blocked":
         b.allowed = False
     elif reason == "offline":
-        def disconnected():
+        def disconnected(*_args, **_kwargs):
             raise b.executor_module.DeviceUnavailable()
-        monkeypatch.setattr(b.http.tv, "connect", disconnected)
+        monkeypatch.setattr(b.http.tv, "shell", disconnected)
     else:
         b.http.executor.command_lock.acquire()
     try:
