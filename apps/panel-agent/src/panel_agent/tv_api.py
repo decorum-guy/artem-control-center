@@ -47,7 +47,7 @@ class NativeTVCommand(BaseModel):
     """Internal executor commands, separate from the browser and phone contract."""
 
     model_config = ConfigDict(extra="forbid")
-    action: Literal["screen-on", "screen-off", "youtube-start", "vpn-connect", "vpn-start", "mute-set",
+    action: Literal["screen-on", "screen-off", "youtube-start", "vpn-connect", "vpn-start", "youtube-launch", "mute-set",
                     "volume-percent", "volume-steps"]
     muted: bool | None = Field(None, strict=True)
     percent: int | None = Field(None, strict=True, ge=-100, le=100)
@@ -57,8 +57,8 @@ class NativeTVCommand(BaseModel):
 
     @model_validator(mode="after")
     def check_native_fields(self):
-        if (self.action == "vpn-start") != (self.request_id is not None):
-            raise ValueError("Invalid VPN receipt ID")
+        if (self.action in {"vpn-start", "youtube-launch"}) != (self.request_id is not None):
+            raise ValueError("Invalid native receipt ID")
         if (self.action == "mute-set") != (self.muted is not None):
             raise ValueError("Mute requires a target boolean")
         if (self.action == "volume-steps") != (self.steps is not None):
@@ -94,7 +94,7 @@ class TVExecutorClient:
                 "Authorization": "Bearer " + token, "Content-Type": "application/json",
             })
             try:
-                timeout = 1.1 if isinstance(command, NativeTVCommand) and command.action == "vpn-start" else (38 if command else 3)
+                timeout = 1.1 if isinstance(command, NativeTVCommand) and command.action in {"vpn-start", "youtube-launch"} else (38 if command else 3)
                 response = self.opener.open(request, timeout=timeout)
             except HTTPError as error:
                 if error.code not in {400, 409, 502, 503}:
@@ -134,6 +134,7 @@ def build_tv_router(write_allowed) -> APIRouter:
     def status():
         code, payload = executor.invoke()
         payload.pop("nativeVpn", None)
+        payload.pop("nativeYoutube", None)
         return JSONResponse(payload, code, headers={"Cache-Control": "no-store"})
 
     @router.post("/command")

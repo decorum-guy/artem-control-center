@@ -21,7 +21,7 @@ COMMAND_EVENT = "artem_panel_native_command"
 RESULT_EVENT = "artem_panel_native_result"
 STATE_EVENT = "artem_panel_native_state"
 ACTIONS = {"screen-on", "screen-off", "mute-set", "volume-percent", "volume-steps", "youtube-start", "vpn-connect", "asus-wake"}
-DEFERRED_ACTIONS = {"vpn-connect", "asus-wake"}
+DEFERRED_ACTIONS = {"youtube-start", "vpn-connect", "asus-wake"}
 VOLUME_ACTIONS = {"volume-percent", "volume-steps"}
 ID = re.compile(r"[0-9a-f]{32}\Z")
 LOGGER = logging.getLogger(__name__)
@@ -130,8 +130,6 @@ class AliceNativeDevices:
             return outcome if outcome in ("busy", "offline") else "unconfirmed"
         if command.action in ("screen-on", "screen-off"):
             matched = outcome == "confirmed" and data.get("screen") == command.action.removeprefix("screen-")
-        elif command.action == "youtube-start":
-            matched = outcome == "app-open"
         elif command.action == "mute-set":
             matched = outcome == "confirmed" and (data.get("audio") or {}).get("muted") is command.muted
         else:
@@ -145,24 +143,36 @@ class AliceNativeDevices:
         self.access.audit_capability(capability, result=f"alice-native:{action}:accepted", correlation_id=request_id)
         await self._publish(RESULT_EVENT, {"request_id": request_id, "outcome": "accepted"})
 
-    async def _start_vpn(self, request_id: str, fired: datetime) -> str:
+    async def _start_tv_job(self, request_id: str, action: str, fired: datetime) -> str:
         if not self._tv_allowed():
             return "blocked"
-        if (self.clock() - fired).total_seconds() >= 4:
+        if (self.clock() - fired).total_seconds() >= 1.5:
             return "unconfirmed"
-        command = NativeTVCommand(action="vpn-start", request_id=request_id)
+        youtube = action == "youtube-start"
+        command = NativeTVCommand(action="youtube-launch" if youtube else "vpn-start", request_id=request_id)
         code, result = await asyncio.to_thread(self.tv.invoke, command)
-        if code != 202 or result.get("outcome") != "accepted" or result.get("requestId") != request_id:
-            return result["outcome"] if result.get("outcome") in {"busy", "offline"} else "unconfirmed"
-        await self._accepted(request_id, "vpn-connect")
+        accepted = code == 202 and result.get("outcome") == "accepted" and result.get("requestId") == request_id
+        if accepted:
+            await self._accepted(request_id, action)
+        elif result.get("outcome") in {"busy", "offline"}:
+            return result["outcome"]
+        elif result.get("outcome") != "unconfirmed":
+            return "unconfirmed"
+
+        # A lost POST reply can follow an actual launch. Read only the receipt
+        # for this request, without issuing a second mutation.
+        key = "nativeYoutube" if youtube else "nativeVpn"
         deadline = asyncio.get_running_loop().time() + 40
         while not self._closed and asyncio.get_running_loop().time() < deadline:
             code, status = await asyncio.to_thread(self.tv.invoke)
-            receipt = status.get("nativeVpn") if code == 200 else None
+            receipt = status.get(key) if code == 200 else None
             if isinstance(receipt, dict) and receipt.get("requestId") == request_id:
                 outcome = receipt.get("outcome")
                 if outcome in {"confirmed", "offline", "unconfirmed"}:
                     return outcome
+                if outcome == "running" and not accepted:
+                    accepted = True
+                    await self._accepted(request_id, action)
             await asyncio.sleep(0.25)
         return "unconfirmed"
 
@@ -192,8 +202,8 @@ class AliceNativeDevices:
             if not busy and (self.clock() - fired).total_seconds() < max_age:
                 if command is None:
                     outcome = await self._wake_asus(request_id)
-                elif action == "vpn-connect":
-                    outcome = await self._start_vpn(request_id, fired)
+                elif action in {"youtube-start", "vpn-connect"}:
+                    outcome = await self._start_tv_job(request_id, action, fired)
                 else:
                     outcome = await asyncio.to_thread(self._execute_tv, command, fired)
             capability = ROG_G703_WAKE_ACTION if command is None else TV_CAPABILITY

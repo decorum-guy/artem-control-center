@@ -142,7 +142,6 @@ def test_only_one_tv_write_for_duplicate_and_busy_requests():
     ("volume-percent", {"percent": -3, "relative": True}, (503, {"outcome": "offline"}), "offline"),
     ("volume-steps", {"steps": [1, -1, 4]}, (200, {"outcome": "confirmed", "audio": {"volume": 33}}), "confirmed"),
     ("volume-steps", {"steps": [1, 1]}, (200, {"outcome": "accepted"}), "unconfirmed"),
-    ("youtube-start", {}, (200, {"outcome": "app-open"}), "confirmed"),
     ("mute-set", {"muted": False}, (200, {"outcome": "confirmed", "audio": {"muted": True}}), "unconfirmed"),
 ])
 def test_tv_result_has_action_specific_confirmation(action, params, response, expected):
@@ -184,6 +183,25 @@ def test_vpn_receipt_precedes_independent_state(final):
         assert h.reports == [(RESULT_EVENT, "accepted"), (RESULT_EVENT, "busy"), (RESULT_EVENT, final)]
         assert h.tv.calls == [{"action": "vpn-start", "request_id": key}]
         assert h.states[-1]["vpn_connected"] is (final == "confirmed")
+        await h.bridge.close()
+
+    asyncio.run(check())
+
+
+def test_youtube_requires_access_and_an_executor_receipt():
+    async def check():
+        h = Harness()
+        h.enabled = False
+        h.bridge.handle(event("youtube-start"))
+        await h.bridge._jobs["tv"]
+        assert h.reports == [(RESULT_EVENT, "blocked")]
+        assert h.tv.calls == []
+        h.enabled = True
+        h.tv.response = (202, {"outcome": "accepted", "requestId": "c" * 32})
+        h.bridge.handle(event("youtube-start", "b"))
+        await h.bridge._jobs["tv"]
+        assert h.reports[-1] == (RESULT_EVENT, "unconfirmed")
+        assert h.tv.calls == [{"action": "youtube-launch", "request_id": "b" * 32}]
         await h.bridge.close()
 
     asyncio.run(check())

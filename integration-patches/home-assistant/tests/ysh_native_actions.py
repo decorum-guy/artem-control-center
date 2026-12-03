@@ -142,6 +142,48 @@ async def test_native_launch_acceptance_and_report(hass_platform, monkeypatch):
             await notifier.async_unload()
 
 
+async def test_youtube_button_reports_acceptance_then_late_failure(hass_platform):
+    hass = hass_platform
+    entity = "button.artem_tv_youtube"
+    config = yaml.safe_load(Path(__file__).with_name("artem-native-yandex.yaml").read_text())
+    entry = MockConfigEntryData(hass=hass, entity_config={entity: config["yandex_smart_home"]["entity_config"][entity]},
+                                entity_filter=generate_entity_filter(include_entity_globs=[entity]))
+    assert await async_setup_component(hass, DOMAIN, {DOMAIN: {}})
+    await hass.async_block_till_done()
+    hass.bus.async_fire(STATE_EVENT, {"observed_at": datetime.now(timezone.utc).isoformat(),
+                                     "tv_online": True, "tv_writable": True, "youtube_available": True})
+    await hass.async_block_till_done()
+    ids = []
+
+    async def accept(event):
+        assert event.data["action"] == "youtube-start"
+        ids.append(event.data["request_id"])
+        hass.bus.async_fire(RESULT_EVENT, {"request_id": ids[-1], "outcome": "accepted"})
+
+    async def invoke(on):
+        request = RequestData(entry, Context(), SmartHomePlatform.YANDEX, "fixture", "fixture")
+        payload = {"payload": {"devices": [{"id": entity, "capabilities": [
+            {"type": "devices.capabilities.on_off", "state": {"instance": "on", "value": on}}
+        ]}]}}
+        response = await async_devices_action(hass, request, json.dumps(payload))
+        [device] = response.devices
+        return device.capabilities[0].state.action_result if device.capabilities else device.action_result
+
+    remove = hass.bus.async_listen(COMMAND_EVENT, accept)
+    try:
+        assert (await asyncio.wait_for(invoke(True), 1.65)).status == "DONE"
+        assert hass.states.get(entity).attributes["execution_outcome"] == "running"
+        assert "confirmed_on" not in hass.states.get(entity).attributes
+        assert (await invoke(False)).status == "ERROR"
+        assert (await invoke(True)).status == "ERROR"
+        assert len(ids) == 1
+        hass.bus.async_fire(RESULT_EVENT, {"request_id": ids[0], "outcome": "unconfirmed"})
+        await hass.async_block_till_done()
+        assert hass.states.get(entity).attributes["execution_outcome"] == "unconfirmed"
+    finally:
+        remove()
+
+
 async def test_cloud_volume_frames_wait_for_confirmed_ordered_batches(hass_platform, config_entry_cloud):
     hass = hass_platform
     entity = "media_player.artem_native_tv"

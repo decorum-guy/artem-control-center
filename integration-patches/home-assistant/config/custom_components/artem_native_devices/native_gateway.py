@@ -12,7 +12,8 @@ RESULT_EVENT = "artem_panel_native_result"
 STATE_EVENT = "artem_panel_native_state"
 TIMEOUT = 4.0
 ACCEPT_TIMEOUT = 1.65
-ASYNC_ACTIONS = {"vpn-connect", "asus-wake"}
+STATE_KEYS = {"vpn-connect": "vpn_connected", "asus-wake": "asus_ready"}
+ASYNC_ACTIONS = {"youtube-start", *STATE_KEYS}
 COMPLETION_TIMEOUT = 330
 FRESH_SECONDS = 20
 MAX_VOLUME_STEPS = 16
@@ -118,7 +119,7 @@ class NativeGateway:
             self._notify()
 
     def confirmed_state(self, action):
-        key = {"vpn-connect": "vpn_connected", "asus-wake": "asus_ready"}.get(action)
+        key = STATE_KEYS.get(action)
         return self.snapshot.get(key)
 
     def available(self, action):
