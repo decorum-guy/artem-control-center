@@ -372,6 +372,7 @@ Mac success не является Windows hardware acceptance. Hardware-dependen
 Этот `AGENTS.md` остаётся основным набором правил проекта. Новые агенты должны дополнительно прочесть:
 
 - [RULES.md](RULES.md) — обязательные operational/safety rules, truthfulness, protected production boundaries и PR-дисциплина.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — актуальный список завершения выпуска от 03.12.2026 и отдельный backlog; [задание локальному исполнителю](docs/prompts/LOCAL_RELEASE_CLOSEOUT_2026_12_03.md) и [фактическая передача](docs/HANDOFF_TO_CHATGPT.md).
 - [docs/INFRASTRUCTURE_ACCESS.md](docs/INFRASTRUCTURE_ACCESS.md) — три SSH alias с Mac, роли Samsung/HA/proxy и актуальность внешних зависимостей.
 - [docs/PROJECT_MAP.md](docs/PROJECT_MAP.md) — где лежат frontend, Panel Agent, provider adapters, contracts, Windows runtime и приватные tunnels.
 - [docs/AUTOMATIC_DEPLOYMENT.md](docs/AUTOMATIC_DEPLOYMENT.md) — автоматическая установка после `main` и успешного CI; первичное подключение хостов и границы автоматического разрешения.
