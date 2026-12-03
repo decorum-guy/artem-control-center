@@ -184,10 +184,40 @@ class NativeExecutorHttpTests(unittest.TestCase):
             {"action": "volume-percent", "percent": 5, "relative": "false"},
             {"action": "volume-percent", "percent": -1, "relative": False},
             {"action": "volume-percent", "percent": 5, "relative": True, "volume": 5},
+            {"action": "volume-steps", "steps": [1, True]},
+            {"action": "volume-steps", "steps": []},
+            {"action": "volume-steps", "steps": [1] * 17},
+            {"action": "volume-steps", "steps": [101]},
+            {"action": "volume-steps", "steps": [-1], "relative": True},
         ]:
             with self.subTest(payload=payload):
                 self.assertEqual(self.post(**payload), (400, {"outcome": "invalid"}))
         self.assertEqual(self.tv.effects, [])
+
+    def test_volume_bursts_over_http_use_order_rounding_and_both_limits(self):
+        # STREAM_MUSIC spans 2..32. A 1% press must still move one physical step.
+        for start, steps, expected in [(5, [1, 1, 1, 1], 9), (9, [-1, -1, -1, -1], 5),
+                                       (5, [1, -1, 1, -1], 5), (32, [1, 1, -1], 31),
+                                       (2, [-1, 1], 3), (6, [10, -1, 3], 9)]:
+            with self.subTest(start=start, steps=steps):
+                self.tv.volume = start
+                self.tv.effects.clear()
+                code, result = self.post(action="volume-steps", steps=steps)
+                self.assertEqual((code, result["outcome"], result["audio"]["volume"], self.tv.volume),
+                                 (200, "confirmed", expected, expected))
+                self.assertEqual(len(self.tv.effects), int(start != expected))
+
+    def test_lost_readback_after_batch_write_does_not_repeat_the_write(self):
+        shell = self.tv.shell
+        def lose_audio_after_set(command, *, timeout):
+            output = shell(command, timeout=timeout)
+            if command.startswith("cmd media_session volume"):
+                self.tv.audio_unavailable = True
+            return output
+        self.tv.shell = lose_audio_after_set
+        self.assertEqual(self.post(action="volume-steps", steps=[1, 1]), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(self.tv.volume, 7)
+        self.assertEqual(len(self.tv.effects), 1)
 
 
     def status(self):

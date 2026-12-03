@@ -15,6 +15,8 @@ ACCEPT_TIMEOUT = 1.65
 ASYNC_ACTIONS = {"vpn-connect", "asus-wake"}
 COMPLETION_TIMEOUT = 330
 FRESH_SECONDS = 20
+MAX_VOLUME_STEPS = 16
+VOLUME_QUEUE_TIMEOUT = 2.4
 
 
 class NativeDeviceError(Exception):
@@ -31,6 +33,8 @@ class NativeGateway:
         self.listeners = set()
         self.snapshot = {}
         self.expiry = None
+        self.volume_waiting = []
+        self.volume_worker = None
 
     def listen(self, callback):
         self.listeners.add(callback)
@@ -57,6 +61,7 @@ class NativeGateway:
             "tv_writable": data.get("tv_writable") is True,
             "screen": data["screen"] if data.get("screen") in ("on", "off") else None,
             "volume_percent": volume if type(volume) in (int, float) and 0 <= volume <= 100 else None,
+            "volume_steps_supported": data.get("volume_steps_supported") is True,
             "muted": data["muted"] if type(data.get("muted")) is bool else None,
             "youtube_available": data.get("youtube_available") is True,
             "vpn_available": data.get("vpn_available") is True,
@@ -128,11 +133,81 @@ class NativeGateway:
             return state.get("vpn_available") is True
         if action == "mute-set":
             return state.get("muted") is not None
-        if action == "volume-percent":
+        if action in ("volume-percent", "volume-steps"):
             return state.get("volume_percent") is not None
         return state.get("screen") in ("on", "off")
 
     async def execute(self, action, **params):
+        if action == "volume-percent" and params.get("relative") is True:
+            await self._adjust_volume(params["percent"])
+            return
+        if action != "asus-wake" and self.volume_worker is not None:
+            raise NativeDeviceError("busy")
+        await self._execute_one(action, params)
+
+    async def _adjust_volume(self, percent):
+        if not self.available("volume-percent"):
+            raise NativeDeviceError("offline")
+        if ("tv" in self.pending and self.volume_worker is None) or len(self.volume_waiting) >= MAX_VOLUME_STEPS:
+            raise NativeDeviceError("busy")
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        self.volume_waiting.append((percent, loop.time(), future))
+        if self.volume_worker is None:
+            worker = loop.create_task(self._drain_volume())
+            self.volume_worker = None if worker.done() else worker
+        try:
+            outcome = await asyncio.wait_for(future, self.timeout)
+        except TimeoutError as exc:
+            raise NativeDeviceError("unconfirmed") from exc
+        if outcome != "confirmed":
+            raise NativeDeviceError(outcome)
+
+    async def _drain_volume(self):
+        loop = asyncio.get_running_loop()
+        try:
+            while self.volume_waiting:
+                limit = MAX_VOLUME_STEPS if self.snapshot.get("volume_steps_supported") else 1
+                waiting = self.volume_waiting[:limit]
+                del self.volume_waiting[:limit]
+                batch = []
+                for step, received, future in waiting:
+                    if future.done():
+                        continue
+                    if loop.time() - received >= min(self.timeout, VOLUME_QUEUE_TIMEOUT):
+                        future.set_result("busy")
+                    else:
+                        batch.append((step, received, future))
+                if not batch:
+                    continue
+                steps = [p for p, _, _ in batch]
+                action = "volume-percent" if len(steps) == 1 else "volume-steps"
+                params = {"percent": steps[0], "relative": True} if len(steps) == 1 else {"steps": steps}
+                outcome = "unconfirmed"
+                try:
+                    async with asyncio.timeout_at(batch[0][1] + self.timeout):
+                        await self._execute_one(action, params)
+                    outcome = "confirmed"
+                except NativeDeviceError as exc:
+                    outcome = str(exc)
+                except TimeoutError:
+                    outcome = "unconfirmed"
+                finally:
+                    # The next batch is eligible only after a correlated readback.
+                    # Never redispatch this batch, including after a lost reply.
+                    for _, _, future in batch:
+                        if not future.done():
+                            future.set_result(outcome)
+                if outcome != "confirmed":
+                    break
+        finally:
+            for _, _, future in self.volume_waiting:
+                if not future.done():
+                    future.set_result("busy")
+            self.volume_waiting.clear()
+            self.volume_worker = None
+
+    async def _execute_one(self, action, params):
         if not self.available(action):
             raise NativeDeviceError("offline")
         group = "asus" if action == "asus-wake" else "tv"

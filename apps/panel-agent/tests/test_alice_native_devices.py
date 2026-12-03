@@ -30,6 +30,9 @@ def event(action, key="a", **params):
     ("mute-set", {"muted": "false"}),
     ("volume-percent", {"percent": -5, "relative": False}),
     ("volume-percent", {"percent": 5}),
+    ("volume-steps", {"steps": [True]}),
+    ("volume-steps", {"steps": [1], "relative": True}),
+    ("volume-steps", {"steps": list(range(17))}),
     ("youtube-start", {"app": "untrusted"}),
     ("asus-wake", {"off": True}),
     ("asus-sleep", {}),
@@ -47,7 +50,7 @@ def test_tv_observation_preserves_zero_false_and_unknown():
         "apps": [{"id": "youtube"}],
     }
     assert tv_state(status) == {
-        "tv_online": True, "screen": "off", "volume_percent": 0, "muted": False,
+        "tv_online": True, "screen": "off", "volume_percent": 0, "muted": False, "volume_steps_supported": False,
         "youtube_available": True, "vpn_available": True, "vpn_connected": False,
     }
     status["availability"] = "offline"
@@ -137,6 +140,8 @@ def test_only_one_tv_write_for_duplicate_and_busy_requests():
     ("screen-off", {}, (200, {"outcome": "confirmed", "screen": "on"}), "unconfirmed"),
     ("volume-percent", {"percent": 70, "relative": False}, (200, {"outcome": "confirmed", "audio": {"volume": 33}}), "confirmed"),
     ("volume-percent", {"percent": -3, "relative": True}, (503, {"outcome": "offline"}), "offline"),
+    ("volume-steps", {"steps": [1, -1, 4]}, (200, {"outcome": "confirmed", "audio": {"volume": 33}}), "confirmed"),
+    ("volume-steps", {"steps": [1, 1]}, (200, {"outcome": "accepted"}), "unconfirmed"),
     ("youtube-start", {}, (200, {"outcome": "app-open"}), "confirmed"),
     ("mute-set", {"muted": False}, (200, {"outcome": "confirmed", "audio": {"muted": True}}), "unconfirmed"),
 ])
@@ -213,11 +218,17 @@ def test_asus_acknowledgement_precedes_verified_health():
     asyncio.run(check())
 
 
-def test_ha_gateway_timeout_ignores_late_result_and_requires_correlated_confirmation():
+@pytest.fixture
+def gateway_module():
     path = CONFIG / "config/custom_components/artem_native_devices/native_gateway.py"
     spec = importlib.util.spec_from_file_location("native_gateway_fixture", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_ha_gateway_timeout_ignores_late_result_and_requires_correlated_confirmation(gateway_module):
+    module = gateway_module
 
     async def check():
         requests = []
@@ -246,6 +257,159 @@ def test_ha_gateway_timeout_ignores_late_result_and_requires_correlated_confirma
             await gateway.execute("vpn-connect")
         gateway.close()
 
+    asyncio.run(check())
+
+
+def online_volume_gateway(module, requests, *, timeout=1):
+    gateway = module.NativeGateway(requests.put_nowait, timeout=timeout)
+    gateway.state({"observed_at": datetime.now(timezone.utc).isoformat(),
+                   "tv_online": True, "tv_writable": True, "volume_percent": 20, "volume_steps_supported": True})
+    return gateway
+
+
+@pytest.mark.parametrize("steps", [[1, 1, 1, 1], [-1, -1, -1, -1], [1, -1, 1, -1]])
+def test_ha_volume_presses_wait_for_their_ordered_batch_readback(gateway_module, steps):
+    async def check():
+        requests = asyncio.Queue()
+        gateway = online_volume_gateway(gateway_module, requests)
+        def tap(step):
+            return asyncio.create_task(gateway.execute("volume-percent", percent=step, relative=True))
+        first = tap(steps[0])
+        one = await asyncio.wait_for(requests.get(), 1)
+        assert one["action"] == "volume-percent" and one["percent"] == steps[0]
+        following = [tap(step) for step in steps[1:]]
+        await asyncio.sleep(0)
+        with pytest.raises(gateway_module.NativeDeviceError, match="busy"):
+            await gateway.execute("volume-percent", percent=60, relative=False)
+        gateway.result({"request_id": one["request_id"], "outcome": "confirmed"})
+        await first
+        batch = await asyncio.wait_for(requests.get(), 1)
+        assert batch["action"] == "volume-steps" and batch["steps"] == steps[1:]
+        assert one["request_id"] != batch["request_id"]
+        gateway.result({"request_id": one["request_id"], "outcome": "confirmed"})
+        gateway.result({"request_id": batch["request_id"], "outcome": "accepted"})
+        assert not any(task.done() for task in following)
+        gateway.result({"request_id": batch["request_id"], "outcome": "confirmed"})
+        await asyncio.gather(*following)
+        assert requests.empty()
+        gateway.close()
+    asyncio.run(check())
+
+
+def test_unknown_volume_result_stops_queued_presses_and_ignores_late_receipt(gateway_module):
+    async def check():
+        requests = asyncio.Queue()
+        gateway = online_volume_gateway(gateway_module, requests, timeout=0.1)
+        def tap():
+            return asyncio.create_task(gateway.execute("volume-percent", percent=1, relative=True))
+        first = tap()
+        sent = await asyncio.wait_for(requests.get(), 1)
+        waiting = [tap() for _ in range(gateway_module.MAX_VOLUME_STEPS)]
+        await asyncio.sleep(0)
+        with pytest.raises(gateway_module.NativeDeviceError, match="busy"):
+            await tap()
+        with pytest.raises(gateway_module.NativeDeviceError, match="unconfirmed"):
+            await first
+        errors = await asyncio.gather(*waiting, return_exceptions=True)
+        assert all(isinstance(exc, gateway_module.NativeDeviceError) for exc in errors)
+        gateway.result({"request_id": sent["request_id"], "outcome": "confirmed"})
+        assert requests.empty()
+        gateway.close()
+    asyncio.run(check())
+
+
+def test_cancelled_volume_press_is_not_sent_when_executor_becomes_free(gateway_module):
+    async def check():
+        requests = asyncio.Queue()
+        gateway = online_volume_gateway(gateway_module, requests)
+        first = asyncio.create_task(gateway.execute("volume-percent", percent=1, relative=True))
+        sent = await asyncio.wait_for(requests.get(), 1)
+        cancelled = asyncio.create_task(gateway.execute("volume-percent", percent=-1, relative=True))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        gateway.result({"request_id": sent["request_id"], "outcome": "confirmed"})
+        await first
+        assert requests.empty()
+        gateway.close()
+    asyncio.run(check())
+
+
+def test_older_executor_receives_individual_relative_commands(gateway_module):
+    async def check():
+        requests = asyncio.Queue()
+        gateway = online_volume_gateway(gateway_module, requests)
+        gateway.snapshot.pop("volume_steps_supported")
+        steps = [1, -1, 1]
+        callers = [asyncio.create_task(gateway.execute("volume-percent", percent=v, relative=True)) for v in steps]
+        for expected in steps:
+            command = await asyncio.wait_for(requests.get(), 1)
+            assert (command["action"], command["percent"], command["relative"]) == ("volume-percent", expected, True)
+            assert requests.empty()
+            gateway.result({"request_id": command["request_id"], "outcome": "confirmed"})
+        await asyncio.gather(*callers)
+        gateway.close()
+    asyncio.run(check())
+
+
+def test_queue_deadline_drops_only_unsent_presses(gateway_module, monkeypatch):
+    monkeypatch.setattr(gateway_module, "VOLUME_QUEUE_TIMEOUT", .01)
+    async def check():
+        requests = asyncio.Queue()
+        gateway = online_volume_gateway(gateway_module, requests)
+        first = asyncio.create_task(gateway.execute("volume-percent", percent=1, relative=True))
+        sent = await asyncio.wait_for(requests.get(), 1)
+        waiting = asyncio.create_task(gateway.execute("volume-percent", percent=1, relative=True))
+        await asyncio.sleep(.035)
+        gateway.result({"request_id": sent["request_id"], "outcome": "confirmed"})
+        await first
+        with pytest.raises(gateway_module.NativeDeviceError, match="busy"):
+            await waiting
+        assert requests.empty()
+        gateway.close()
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(not hasattr(asyncio, "eager_task_factory"), reason="Eager tasks require Python 3.12")
+def test_immediate_executor_refusal_releases_the_volume_worker(gateway_module):
+    async def check():
+        gateway = online_volume_gateway(gateway_module, asyncio.Queue())
+        gateway.fire = lambda payload: gateway.result({"request_id": payload["request_id"], "outcome": "blocked"})
+        loop = asyncio.get_running_loop()
+        original_factory = loop.get_task_factory()
+        loop.set_task_factory(asyncio.eager_task_factory)
+        try:
+            for _ in range(2):
+                with pytest.raises(gateway_module.NativeDeviceError, match="blocked"):
+                    await gateway.execute("volume-percent", percent=1, relative=True)
+                assert gateway.volume_worker is None
+        finally:
+            loop.set_task_factory(original_factory)
+            gateway.close()
+    asyncio.run(check())
+
+
+def test_next_volume_request_can_arrive_during_previous_http_result_publication():
+    async def check():
+        h = Harness()
+        h.tv.response = (200, {"outcome": "confirmed", "audio": {"volume": 21}})
+        reported, release = asyncio.Event(), asyncio.Event()
+        async def late_return(kind, payload):
+            await h.publish(kind, payload)
+            if payload["request_id"] == "a" * 32:
+                reported.set()
+                await release.wait()
+        h.bridge.publish = late_return
+        h.bridge.handle(event("volume-percent", percent=1, relative=True))
+        await asyncio.wait_for(reported.wait(), 1)
+        h.bridge.handle(event("volume-steps", "b", steps=[1, 1]))
+        try:
+            await asyncio.wait_for(h.bridge._jobs["tv"], 1)
+            assert h.reports == [(RESULT_EVENT, "confirmed")] * 2
+        finally:
+            release.set()
+            await h.bridge.close()
     asyncio.run(check())
 
 
