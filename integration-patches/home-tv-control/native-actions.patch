@@ -1,5 +1,5 @@
 diff --git a/scripts/tv_executor.py b/scripts/tv_executor.py
-index 1653043..85ddecf 100644
+index 1653043..03b6d78 100644
 --- a/scripts/tv_executor.py
 +++ b/scripts/tv_executor.py
 @@ -1,4 +1,5 @@
@@ -192,10 +192,9 @@ index 1653043..85ddecf 100644
 +
 +    def dispatch_playback(self, before, paused, readback_seconds, request_id=None):
 +        key = "pause" if paused else "play"
-+        deadline = observation_time() + readback_seconds
 +        dispatch_start = observation_time()
 +        try:
-+            self.tv.shell("cmd media_session dispatch " + key, timeout=min(3.0, readback_seconds))
++            self.tv.shell("cmd media_session dispatch " + key, timeout=3.0 if request_id else 1.2)
 +            delivery = "returned"
 +        except OPERATION_ERRORS:
 +            # The input may already have reached the app. Only read from here.
@@ -203,6 +202,7 @@ index 1653043..85ddecf 100644
 +        if request_id:
 +            LOG.info("Playback %s dispatch %s %s %d ms", request_id, key, delivery,
 +                     (observation_time() - dispatch_start) * 1000)
++        deadline = observation_time() + readback_seconds
 +        while True:
 +            try:
 +                after = self.read_media()
