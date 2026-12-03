@@ -281,7 +281,7 @@ export function StationMiniWidget({ interactive, playback }: {
     <div className="station-mini-widget__controls" aria-label="Управление Станцией Mini 2">
       {STATION_ACTIONS.map((actionId) => actionId === "media.alice.like"
         ? <OverviewHeart key={actionId} buttonRef={heartButton} trackId={track?.trackId ?? null} expanded={sheet === "likes"}
-            disabled={!interactive || locked} open={() => setSheet("likes")} />
+            disabled={!interactive || locked || pending || volume.active} open={() => setSheet("likes")} />
         : <button key={actionId} type="button"
         className="station-mini-widget__button" aria-label={LABELS[actionId]} title={LABELS[actionId]}
         disabled={!interactive || locked || pending || (isVolumeStep(actionId) ? volume.full : volume.active) || !availability?.actions[actionId]?.allowed}

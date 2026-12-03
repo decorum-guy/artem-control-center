@@ -124,6 +124,7 @@ test.describe("Overview V2 safe grid foundation", () => {
 
   test("isolates a throwing widget without moving its neighbors", async ({ page }) => {
     test.skip(!overviewV2Enabled, "Run with VITE_OVERVIEW_V2_ENABLED=true.");
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/overview");
     await waitForGrid(page);
     const baseline = await gridItem(page, "fixture.coffee").boundingBox();
