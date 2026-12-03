@@ -72,7 +72,8 @@ class CurrentTrackLikes:
                     self.cache.clear_provider(name)
                     if name == "yandex":
                         self.index = None
-                self.invalidate(name)
+                if not self.context or self.context[0] != key[0] or self.context[n] != key[n]:
+                    self.invalidate(name)
             self.context, self.generation = key, uuid4().hex
         if track and not self.closed:
             for name in self.results:
@@ -80,8 +81,8 @@ class CurrentTrackLikes:
                     continue
                 self.pending[name] = (track, key, self.epochs[name])
                 previous = self.results[name]
-                if previous["state"] in {"unknown", "liked", "not_liked"}:
-                    self.results[name] = self._result("checking", previous["checkedAt"])
+                if previous["state"] in {"unknown", "liked", "not_liked"} or "lastKnown" in previous:
+                    self.results[name] = self._refresh_result("checking", previous)
                 if name not in self.tasks or self.tasks[name].done():
                     self.tasks[name] = asyncio.create_task(self._drain(name), name=f"current-like-{name}")
         return {"trackId": track.source_id if track else None, "generation": self.generation,
@@ -117,13 +118,22 @@ class CurrentTrackLikes:
                     result = ("auth_required", None)
                 except Exception:
                     result = ("unavailable", None)
-                if self.epochs[name] == epoch and self._key(self._track()) == context:
+                current = self._key(self._track())
+                provider_index = 1 if name == "yandex" else 2
+                if self.epochs[name] == epoch and current[0] == context[0] and current[provider_index] == context[provider_index]:
                     self._display(name, result)
+
+    def _refresh_result(self, state, previous):
+        known = previous.get("lastKnown", previous["state"])
+        if known in {"liked", "not_liked"} and previous["checkedAt"]:
+            return {"state": state, "checkedAt": previous["checkedAt"], "lastKnown": known}
+        return self._result(state)
 
     def _display(self, name, result):
         state, stamp = result
         ttl = FAILURE_TTL if not stamp else max(0, RATING_TTL - (self.clock()-datetime.fromisoformat(stamp)).total_seconds())
-        self.results[name] = self._result(state, stamp)
+        self.results[name] = (self._refresh_result(state, self.results[name]) if state == "unavailable"
+                              else self._result(state, stamp))
         self.expires[name] = self.monotonic() + ttl
 
     def publish(self, name, track, version, result):

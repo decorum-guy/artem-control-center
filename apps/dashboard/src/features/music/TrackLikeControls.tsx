@@ -3,7 +3,7 @@ import type { StationPlayback } from "@artem/contracts";
 import { useInteractionLock } from "../../InteractionLock";
 import { Sheet } from "../../Sheet";
 import { musicSaveEndpoint, musicSaveResultText, providerLikeResult, submitMusicSave, type MusicProjection } from "./musicSaveApi";
-import { likeStateLabels, useCurrentLikes, type ProviderLike } from "./currentLikes";
+import { presentLike, useCurrentLikes, type ProviderLike } from "./currentLikes";
 import "./musicPage.css";
 import type { Provider } from "./musicLibraryStore";
 
@@ -20,15 +20,14 @@ function CurrentLikeButton({ provider, value, failed, current, disabled, pending
   onClick: () => void;
 }) {
   const id = useId();
-  const state = !current || failed ? "unknown" : value?.state ?? "checking";
+  const view = presentLike(value, failed);
+  const state = current ? view.state : "unknown";
   const known = state === "liked" || state === "not_liked";
-  const description = !current ? "Нет свежих данных о треке"
-    : failed ? value?.state === "liked" ? "Ранее лайк подтверждён; сейчас не удалось проверить" : "Не удалось обновить состояние лайка"
-    : likeStateLabels[state];
+  const description = current ? view.description : "Нет свежих данных о треке";
   return <button type="button" className="music-like-button" data-provider={provider} data-like-state={state}
     aria-label={provider === "yandex" ? "Лайк в Яндекс Музыке" : "Лайк в YouTube"}
     aria-describedby={id} aria-pressed={known ? state === "liked" : "mixed"}
-    aria-busy={pending || state === "checking"} title={`${labels[provider]} · ${description}. Нажатие ставит лайк.`}
+    aria-busy={pending || view.status === "checking"} title={`${labels[provider]} · ${description}. Нажатие ставит лайк.`}
     disabled={disabled} onClick={onClick}>
     <span className="music-like-button__symbol" aria-hidden="true">
       <svg viewBox="0 0 24 24" width="20" height="20" fill={state === "liked" ? "currentColor" : "none"}
@@ -73,8 +72,7 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
   const choosing = result?.status === "choose_source" || result?.status === "choose_version";
   const likeSummary = playback?.status === "paused" && !canWriteTrack ? "Ждём подтверждения текущей песни от Станции." : !trackId ? liveLikeSummary(playback?.status ?? "")
     : (["yandex", "youtube"] as const).map(provider => {
-      const state = likes.data?.[provider]?.state ?? (likes.unavailable ? "unavailable" : "checking");
-      const description = likes.failed ? "нет свежей проверки" : likeStateLabels[state];
+      const { description } = presentLike(likes.data?.[provider], likes.unavailable);
       return `${provider === "yandex" ? "Яндекс" : "YouTube"}: ${description.toLocaleLowerCase("ru")}`;
     }).join(" · ");
   const resultText = result ? `${result.trackId && result.trackId !== trackId && result.title ? `${result.title} · ` : ""}${musicSaveResultText(result)}` : "";

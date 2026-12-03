@@ -123,13 +123,36 @@ def test_existing_ratings_and_external_changes_are_read_without_writes_or_tab_fa
         clock[0] += timedelta(seconds=RATING_TTL + 1)
         mono[0] += RATING_TTL + 1
         await observe(station)  # A fresh frame keeps the same recording current.
-        reader.projection()
+        updating = reader.projection()
+        for name in ("yandex", "youtube"):
+            assert updating[name] == {"state": "checking", "lastKnown": result[name]["state"], "checkedAt": NOW.isoformat()}
         await settle(reader)
         changed = reader.projection()
         assert changed["yandex"]["state"] == "not_liked"
         assert changed["youtube"]["state"] == "liked"
         assert yandex.reads == youtube.ratings == 2
         assert youtube.searches == youtube.verifications == 1  # Only the rating is reread.
+        await reader.close()
+    asyncio.run(run())
+
+
+def test_failed_background_rating_keeps_observation_until_auth_changes():
+    async def run():
+        station, yandex, _, reader, clock, mono = setup()
+        await observe(station)
+        reader.projection()
+        await settle(reader)
+        clock[0] += timedelta(seconds=RATING_TTL + 1)
+        mono[0] += RATING_TTL + 1
+        await observe(station)
+        yandex.error = MusicUnavailable()
+        reader.projection()
+        await settle(reader)
+        assert reader.projection()["yandex"] == {"state": "unavailable", "lastKnown": "liked", "checkedAt": NOW.isoformat()}
+        yandex.current = None
+        assert reader.projection()["yandex"] == {"state": "checking", "checkedAt": None}
+        await settle(reader)
+        assert reader.projection()["yandex"] == {"state": "auth_required", "checkedAt": None}
         await reader.close()
     asyncio.run(run())
 
@@ -182,12 +205,13 @@ def test_account_rotation_and_track_change_clear_confirmed_state_immediately():
         youtube.wait = asyncio.Event()
         pending = reader.projection()
         assert pending["generation"] != before["generation"]
-        assert pending["youtube"]["state"] == "checking"
+        assert pending["youtube"] == {"state": "checking", "checkedAt": None}
+        assert pending["yandex"] == before["yandex"]
         await asyncio.sleep(0)
         await observe(station, "2")
         switched = reader.projection()
         assert switched["trackId"] == "2" and switched["generation"] != pending["generation"]
-        assert switched["youtube"]["state"] == "checking"
+        assert switched["youtube"] == switched["yandex"] == {"state": "checking", "checkedAt": None}
         youtube.wait.set()
         await settle(reader)
         assert reader.projection()["youtube"]["state"] == "not_liked"

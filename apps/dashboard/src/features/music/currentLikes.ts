@@ -6,6 +6,7 @@ export type CurrentLikeState = "liked" | "not_liked" | "unknown" | "checking"
 export interface ProviderLike {
   state: CurrentLikeState;
   checkedAt: string | null;
+  lastKnown?: "liked" | "not_liked";
 }
 
 export interface CurrentLikes {
@@ -23,6 +24,8 @@ function isProviderLike(value: unknown): value is ProviderLike {
   if (typeof value !== "object" || value === null) return false;
   const item = value as Partial<ProviderLike>;
   return states.has(item.state as CurrentLikeState)
+    && (item.lastKnown === undefined || ((item.state === "checking" || item.state === "unavailable")
+      && Boolean(item.checkedAt) && (item.lastKnown === "liked" || item.lastKnown === "not_liked")))
     && (item.checkedAt === null || (typeof item.checkedAt === "string" && Number.isFinite(Date.parse(item.checkedAt))));
 }
 
@@ -46,6 +49,18 @@ export const likeStateLabels: Record<CurrentLikeState, string> = {
   ambiguous: "Нужно выбрать запись"
 };
 
+
+export function presentLike(value: ProviderLike | undefined, failed: boolean) {
+  const status = failed ? "unavailable" : value?.state ?? "checking";
+  const known = value?.lastKnown ?? value?.state;
+  const stale = (status === "checking" || status === "unavailable") && (known === "liked" || known === "not_liked");
+  const state = stale ? known : status;
+  const description = stale
+    ? [known === "liked" ? "Ранее лайк подтверждён" : "Ранее лайка не было",
+      status === "checking" ? "обновляем" : "сейчас не удалось проверить"].join(" · ")
+    : likeStateLabels[status];
+  return { state, status, description, stale };
+}
 
 type Snapshot = { data: CurrentLikes | null; failed: boolean };
 const empty: Snapshot = { data: null, failed: false };

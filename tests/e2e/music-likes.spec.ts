@@ -99,11 +99,15 @@ test("independent known likes refresh after a voice result, with honest error an
   await expect(player(page).getByRole("status")).toContainText("В Яндексе лайк уже был поставлен. В YouTube лайк подтверждён.");
   expect(fixture.likeRequests).toEqual([]);
 
+  fixture.likes.yandex = { ...fixture.likes.yandex, state: "checking", lastKnown: "liked" };
+  await wake(page);
+  await expect(heart(page, "yandex")).toHaveAttribute("title", /Ранее лайк подтверждён · обновляем/);
+  await expect(heart(page, "yandex").locator("svg")).toHaveAttribute("fill", "currentColor");
   fixture.likesStatus = 503;
   await wake(page);
-  await expect(heart(page, "yandex")).toHaveAttribute("aria-pressed", "mixed");
-  await expect(heart(page, "yandex")).toHaveAttribute("title", /Ранее лайк подтверждён; сейчас не удалось проверить/);
-  await expect(heart(page, "youtube")).toHaveAttribute("data-like-state", "unknown");
+  await expect(heart(page, "yandex")).toHaveAttribute("aria-pressed", "true");
+  await expect(heart(page, "yandex")).toHaveAttribute("title", /Ранее лайк подтверждён · сейчас не удалось проверить/);
+  await expect(heart(page, "youtube")).toHaveAttribute("data-like-state", "liked");
 
   fixture.likesStatus = 200;
   fixture.likes = { ...fixture.likes, generation: "synthetic-account-two", yandex: { state: "not_liked", checkedAt: null },
