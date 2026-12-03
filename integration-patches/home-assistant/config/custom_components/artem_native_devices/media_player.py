@@ -50,6 +50,9 @@ class NativeTelevision(MediaPlayerEntity):
     def extra_state_attributes(self):
         attributes = {"volume_percent": self.gateway.snapshot.get("volume_percent"),
                       "media_paused": self.gateway.snapshot.get("media_paused")}
+        for key, name in (("mute-set", "mute_command_outcome"), ("playback", "playback_command_outcome")):
+            if key in self.gateway.outcomes:
+                attributes[name] = self.gateway.outcomes[key]
         # HA's MediaPlayerEntity omits the audio attributes while off. The
         # executor switches only the display, so audio can still be observed.
         if self.is_volume_muted is not None:

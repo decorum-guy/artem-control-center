@@ -63,7 +63,7 @@ def test_overload_and_disconnect_never_retry_uncertain_volume():
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("next_action", ["absolute", "mute"])
+@pytest.mark.parametrize("next_action", ["absolute", "mute", "pause", "play"])
 def test_other_mutations_observe_previous_relative_result(next_action):
     async def check():
         socket = SimpleNamespace(closed=False, send_str=AsyncMock())
@@ -75,10 +75,11 @@ def test_other_mutations_observe_previous_relative_result(next_action):
         async with cloud.volume_messages(socket, OrderedDict()) as dispatch:
             await dispatch(request("relative"), relative)
             next_request = request("next", relative=False)
-            if next_action == "mute":
+            if next_action != "absolute":
                 payload = json.loads(next_request.message)
                 payload["payload"]["devices"][0]["capabilities"] = [{
-                    "type": "devices.capabilities.toggle", "state": {"instance": "mute", "value": True},
+                    "type": "devices.capabilities.toggle",
+                    "state": {"instance": "mute" if next_action == "mute" else "pause", "value": next_action != "play"},
                 }]
                 next_request.message = json.dumps(payload)
             barrier = asyncio.create_task(dispatch(next_request, absolute))

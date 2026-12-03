@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from http.client import HTTPException as HTTPClientError
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 from urllib.error import HTTPError
@@ -57,7 +59,9 @@ class NativeTVCommand(BaseModel):
 
     @model_validator(mode="after")
     def check_native_fields(self):
-        if (self.action in {"vpn-start", "youtube-launch"}) != (self.request_id is not None):
+        if self.action in {"vpn-start", "youtube-launch"} and self.request_id is None:
+            raise ValueError("Missing native receipt ID")
+        if self.request_id is not None and self.action not in {"vpn-start", "youtube-launch", "mute-set", "media-pause", "media-play"}:
             raise ValueError("Invalid native receipt ID")
         if (self.action == "mute-set") != (self.muted is not None):
             raise ValueError("Mute requires a target boolean")
@@ -79,6 +83,17 @@ class TVExecutorClient:
 
     def invoke(self, command: TVCommand | NativeTVCommand | None = None) -> tuple[int, dict]:
         unavailable = {"outcome": "offline"} if command else {"availability": "offline"}
+        path = "command" if command else "status"
+        data = command.model_dump_json(exclude_none=True).encode() if command else None
+        receipt_command = isinstance(command, NativeTVCommand) and command.request_id is not None
+        return self._request(path, data, unavailable, 1.1 if receipt_command else (38 if command else 3))
+
+    def receipt(self, request_id: str) -> tuple[int, dict]:
+        if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise ValueError("Invalid native receipt ID")
+        return self._request("receipts/" + request_id, None, {"outcome": "unknown"}, 0.6)
+
+    def _request(self, path: str, data: bytes | None, unavailable: dict, timeout: float) -> tuple[int, dict]:
         if self.token_file is None:
             return 503, unavailable
         try:
@@ -87,18 +102,17 @@ class TVExecutorClient:
                 return 503, unavailable
         except OSError:
             return 503, unavailable
-        path = "command" if command else "status"
-        data = command.model_dump_json(exclude_none=True).encode() if command else None
         try:
             request = Request(self.base + path, data, {
                 "Authorization": "Bearer " + token, "Content-Type": "application/json",
             })
             try:
-                timeout = 1.1 if isinstance(command, NativeTVCommand) and command.action in {"vpn-start", "youtube-launch"} else (38 if command else 3)
                 response = self.opener.open(request, timeout=timeout)
             except HTTPError as error:
-                if error.code not in {400, 409, 502, 503}:
+                if error.code not in {400, 409, 502, 503} and not (error.code == 404 and path.startswith("receipts/")):
                     error.close()
+                    if data is not None and error.code >= 500:
+                        return 503, {"outcome": "unconfirmed"}
                     return 503, unavailable
                 response = error
             with response:
@@ -106,8 +120,8 @@ class TVExecutorClient:
                 if not isinstance(body, dict):
                     raise ValueError("Invalid TV response")
                 return response.code, body
-        except (OSError, ValueError):
-            return 503, {"outcome": "unconfirmed"} if command else unavailable
+        except (HTTPClientError, OSError, ValueError):
+            return 503, {"outcome": "unconfirmed"} if data is not None else unavailable
 
 
 def same_local_browser(request: Incoming) -> bool:

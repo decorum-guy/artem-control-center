@@ -14,6 +14,8 @@ TIMEOUT = 4.0
 ACCEPT_TIMEOUT = 1.65
 STATE_KEYS = {"vpn-connect": "vpn_connected", "asus-wake": "asus_ready"}
 ASYNC_ACTIONS = {"youtube-start", *STATE_KEYS}
+TARGET_ACTIONS = {"mute-set", "media-pause", "media-play"}
+TARGET_TIMEOUT = 38
 COMPLETION_TIMEOUT = 330
 FRESH_SECONDS = 20
 MAX_VOLUME_STEPS = 16
@@ -66,6 +68,7 @@ class NativeGateway:
             "volume_steps_supported": data.get("volume_steps_supported") is True,
             "muted": data["muted"] if type(data.get("muted")) is bool else None,
             "playback_supported": playback,
+            "target_receipts_supported": data.get("target_receipts_supported") is True,
             "media_paused": data["media_paused"] if playback and type(data.get("media_paused")) is bool else None,
             "youtube_available": data.get("youtube_available") is True,
             "vpn_available": data.get("vpn_available") is True,
@@ -92,7 +95,7 @@ class NativeGateway:
             outcome = data.get("outcome")
             if outcome == "accepted":
                 if expiry is not None:
-                    self.outcomes[action] = "running"
+                    self.outcomes[self.outcome_key(action)] = "running"
                     self._notify()
                     if not future.done():
                         future.set_result("accepted")
@@ -100,7 +103,7 @@ class NativeGateway:
             self._forget(group, request_id)
             outcome = outcome if outcome in ("confirmed", "blocked", "busy", "offline", "no-media", "unsupported") else "unconfirmed"
             if expiry is not None:
-                self.outcomes[action] = outcome
+                self.outcomes[self.outcome_key(action)] = outcome
                 self._notify()
             if not future.done():
                 future.set_result(outcome)
@@ -116,10 +119,16 @@ class NativeGateway:
     def _expire_pending(self, group, request_id):
         entry = self.pending.get(group)
         if entry is not None and entry[0] == request_id:
-            _, action, _, _ = entry
+            _, action, future, _ = entry
             self._forget(group, request_id)
-            self.outcomes[action] = "unconfirmed"
+            self.outcomes[self.outcome_key(action)] = "unconfirmed"
+            if not future.done():
+                future.set_result("unconfirmed")
             self._notify()
+
+    @staticmethod
+    def outcome_key(action):
+        return "playback" if action in {"media-play", "media-pause"} else action
 
     def confirmed_state(self, action):
         key = STATE_KEYS.get(action)
@@ -222,11 +231,16 @@ class NativeGateway:
         request_id = uuid.uuid4().hex
         loop = asyncio.get_running_loop()
         future = loop.create_future()
-        deferred = action in ASYNC_ACTIONS
-        expiry = loop.call_later(COMPLETION_TIMEOUT, self._expire_pending, group, request_id) if deferred else None
+        target_receipt = action in TARGET_ACTIONS and self.snapshot.get("target_receipts_supported") is True
+        deferred = action in ASYNC_ACTIONS or target_receipt
+        completion_timeout = TARGET_TIMEOUT if target_receipt else COMPLETION_TIMEOUT
+        expiry = loop.call_later(completion_timeout, self._expire_pending, group, request_id) if deferred else None
         self.pending[group] = request_id, action, future, expiry
         try:
-            self.fire({"request_id": request_id, "action": action, **params})
+            event = {"request_id": request_id, "action": action, **params}
+            if target_receipt:
+                event["receipt"] = True
+            self.fire(event)
             outcome = await asyncio.wait_for(future, self.accept_timeout if deferred else self.timeout)
             if outcome != "confirmed" and not (deferred and outcome == "accepted"):
                 raise NativeDeviceError(outcome)

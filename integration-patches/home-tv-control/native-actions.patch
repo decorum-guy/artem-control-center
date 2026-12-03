@@ -1,14 +1,14 @@
 diff --git a/scripts/tv_executor.py b/scripts/tv_executor.py
-index 1653043..5b4299c 100644
+index 1653043..6bb430c 100644
 --- a/scripts/tv_executor.py
 +++ b/scripts/tv_executor.py
 @@ -1,4 +1,5 @@
  """Samsung-local TV command server. Configuration and bearer are operator-owned files."""
-+from collections import deque, namedtuple
++from collections import OrderedDict, deque, namedtuple
  import argparse
  import hmac
  from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-@@ -26,14 +27,65 @@ APPS = {
+@@ -26,14 +27,69 @@ APPS = {
                  "standard_launcher": True},
  }
  ACTIONS = {*KEYS, "screen-on", "screen-off", "open-app", "open-link", "saved",
@@ -19,6 +19,10 @@ index 1653043..5b4299c 100644
  NAVIGATION = KEYS.keys() - AUDIO
  MAX_NAVIGATION_KEYS = 8
 +STATE_TTL = 16
++TARGET_ACTIONS = {"mute-set", "media-pause", "media-play"}
++TARGET_PREFLIGHT = 1.0
++TARGET_READBACK = 10.0
++MAX_TARGET_RECEIPTS = 128
 +# Python 3.12 on Windows uses 15.6 ms ticks for monotonic(). Closely spaced
 +# observations need the higher resolution of QueryPerformanceCounter.
 +observation_time = time.perf_counter
@@ -76,12 +80,15 @@ index 1653043..5b4299c 100644
  def valid_url(value, app):
      if not isinstance(value, str) or not value or len(value) > 2048 or any(
          c.isspace() or ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value
-@@ -111,6 +163,12 @@ class Executor:
+@@ -111,6 +167,15 @@ class Executor:
      def __init__(self, tv, config):
          self.tv = tv
          self.command_lock = Lock()
 +        self.native_receipts = {}
 +        self.native_request_ids = deque(maxlen=256)
++        self.target_receipts = OrderedDict()
++        self.audio_observed_at = 0
++        self.observed_audio = {}
 +        self.vpn_connected = None
 +        self.vpn_observed_at = 0
 +        self.media_paused = None
@@ -89,7 +96,7 @@ index 1653043..5b4299c 100644
          self.state_lock = Lock()
          self.state = {"availability": "connecting"}
          self.checked = 0
-@@ -130,8 +188,16 @@ class Executor:
+@@ -130,8 +195,16 @@ class Executor:
                  raise ValueError("Saved links require a link-enabled app")
              valid_url(target["url"], target["app"])
 
@@ -106,7 +113,26 @@ index 1653043..5b4299c 100644
              if started >= self.checked:
                  before = (self.state.get("availability"), self.state.get("connection"))
                  after = (state.get("availability"), state.get("connection"))
-@@ -155,8 +221,57 @@ class Executor:
+@@ -144,6 +217,18 @@ class Executor:
+         return self.tv.snapshot(payload=self.tv.guard_payload(self.addresses))
+
+     def read_audio(self):
++        started = observation_time()
++        audio = {}
++        try:
++            audio = self._audio_snapshot()
++            return audio
++        finally:
++            with self.state_lock:
++                if started >= self.audio_observed_at:
++                    self.observed_audio = audio
++                    self.audio_observed_at = started
++
++    def _audio_snapshot(self):
+         audio = self.tv.shell("dumpsys audio | grep -A8 '^- STREAM_MUSIC:' | head -9", timeout=5)
+         volume = re.search(r"streamVolume:(\d+)", audio)
+         mute = re.search(r"Muted: (true|false)", audio)
+@@ -155,8 +240,66 @@ class Executor:
              state.update(minVolume=int(minimum[1]), maxVolume=int(maximum[1]))
          return state
 
@@ -127,24 +153,33 @@ index 1653043..5b4299c 100644
 +                    self.media_paused = session.paused if session and session.actions & TRANSPORT_ACTIONS else None
 +                    self.media_observed_at = started
 +
++    def playback_error(self, session, paused):
++        if session is None:
++            return "no-media"
++        if not session.actions & TRANSPORT_ACTIONS:
++            return "unsupported"
++        required = ACTION_PAUSE if paused else ACTION_PLAY
++        if session.paused is not paused and not session.actions & required:
++            return "unsupported"
++        return None
++
 +    def set_media_paused(self, paused):
 +        before = self.read_media()
-+        if before is None:
-+            return 409, {"outcome": "no-media"}
-+        if not before.actions & TRANSPORT_ACTIONS:
-+            return 409, {"outcome": "unsupported"}
-+        confirmed = {"outcome": "confirmed", "mediaPaused": paused}
++        error = self.playback_error(before, paused)
++        if error:
++            return 409, {"outcome": error}
 +        if before.paused is paused:
-+            return 200, confirmed
-+        if not before.actions & ((ACTION_PAUSE if paused else ACTION_PLAY) | ACTION_PLAY_PAUSE):
-+            return 409, {"outcome": "unsupported"}
++            return 200, {"outcome": "confirmed", "mediaPaused": paused}
++        return self.dispatch_playback(before, paused, 1.0)
++
++    def dispatch_playback(self, before, paused, readback_seconds):
 +        key = "pause" if paused else "play"
 +        try:
 +            self.tv.shell("cmd media_session dispatch " + key, timeout=1.2)
 +        except OPERATION_ERRORS:
 +            # The input may already have reached the app. Only read from here.
 +            pass
-+        deadline = observation_time() + 1
++        deadline = observation_time() + readback_seconds
 +        while True:
 +            try:
 +                after = self.read_media()
@@ -153,10 +188,10 @@ index 1653043..5b4299c 100644
 +            if after is None or after.identity != before.identity or not after.actions & TRANSPORT_ACTIONS:
 +                break
 +            if after.paused is paused:
-+                return 200, confirmed
++                return 200, {"outcome": "confirmed", "mediaPaused": paused}
 +            if observation_time() >= deadline:
 +                break
-+            time.sleep(0.08)
++            time.sleep(0.15)
 +        return 502, {"outcome": "unconfirmed"}
 +
      def refresh(self):
@@ -165,7 +200,7 @@ index 1653043..5b4299c 100644
          try:
              self.tv.connect()
          except DeviceUnavailable:
-@@ -184,6 +299,10 @@ class Executor:
+@@ -184,6 +327,10 @@ class Executor:
              self.publish({**state, **self.read_audio()}, started)
          except OPERATION_ERRORS:
              LOG.warning("TV audio readback unavailable")
@@ -176,7 +211,7 @@ index 1653043..5b4299c 100644
 
      def maintain(self):
          try:
-@@ -266,7 +385,13 @@ class Executor:
+@@ -266,7 +413,17 @@ class Executor:
 
      def status(self):
          with self.state_lock:
@@ -186,22 +221,26 @@ index 1653043..5b4299c 100644
 +            native_vpn = self.native_receipts.get("vpn-start")
 +            native_youtube = self.native_receipts.get("youtube-launch")
 +            if state.get("availability") == "online":
++                if self.audio_observed_at:
++                    audio = self.observed_audio if now - self.audio_observed_at < STATE_TTL else {}
++                    for field in ("muted", "volume", "minVolume", "maxVolume"):
++                        state[field] = audio.get(field)
 +                state["mediaPaused"] = self.media_paused if now - self.media_observed_at < STATE_TTL else None
 +                state["vpn"] = self.vpn_connected if now - self.vpn_observed_at < STATE_TTL else None
          policy_result = self.policy_result if state.get("boot") == self.boot and self.boot else "unknown"
          guard_result = (self.guard_result if state.get("boot") == self.boot and self.boot else "unknown")
          state = {**state, "maintenance": {
-@@ -277,7 +402,8 @@ class Executor:
+@@ -277,7 +434,8 @@ class Executor:
                   "settled": "not-needed"}.get(self.happ_launch, "unknown")
                  if state.get("boot") == self.boot and self.boot else "unknown",
          }}
 -        return {**state, "controls": {"navigationBatch": True, "connectHapp": True},
 +        return {**state, "nativeVpn": native_vpn, "nativeYoutube": native_youtube, "controls": {"navigationBatch": True, "connectHapp": True,
-+                                                               "nativeHome": True, "nativePlayback": True, "nativeVolumeSteps": True, "nativeYoutubeLaunch": True},
++                                                               "nativeHome": True, "nativePlayback": True, "nativeTargetReceipts": True, "nativeVolumeSteps": True, "nativeYoutubeLaunch": True},
                  "apps": [{"id": k, "label": v["label"], "links": bool(v.get("links"))}
                                     for k, v in self.apps.items()],
                  "saved": [{"id": k, "label": v["label"]} for k, v in self.saved.items()],
-@@ -288,7 +414,9 @@ class Executor:
+@@ -288,7 +446,9 @@ class Executor:
              observed = self.read_audio()
              if action == "mute":
                  confirmed = before["muted"] is not None and observed["muted"] is not None and before["muted"] != observed["muted"]
@@ -212,7 +251,7 @@ index 1653043..5b4299c 100644
                  confirmed = observed["volume"] == target
              else:
                  old, new = before["volume"], observed["volume"]
-@@ -297,18 +425,54 @@ class Executor:
+@@ -297,18 +457,54 @@ class Executor:
                  with self.state_lock:
                      if self.state.get("availability") == "online":
                          self.state = {**self.state, **observed}
@@ -270,7 +309,7 @@ index 1653043..5b4299c 100644
 
          if vpn_ready():
              return 200, {"outcome": "vpn-already-connected"}
-@@ -330,13 +494,80 @@ class Executor:
+@@ -330,13 +526,186 @@ class Executor:
              time.sleep(0.65)
          return 502, {"outcome": "unconfirmed"}
 
@@ -289,6 +328,112 @@ index 1653043..5b4299c 100644
 +        if code != 200:
 +            return code, result
 +        return self.open_native_youtube(self.apps["youtube"])
++
++    def target_receipt(self, request_id):
++        with self.state_lock:
++            receipt = self.target_receipts.get(request_id)
++            if receipt is None:
++                return 404, {"outcome": "unknown"}
++            return 200, dict(receipt)
++
++    def decline_target(self, receipt, code, outcome):
++        final = {**receipt, "outcome": outcome, "reserved": False}
++        with self.state_lock:
++            self.target_receipts[receipt["requestId"]] = final
++        return code, final
++
++    def start_target(self, action, target, request_id):
++        if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
++            raise ValueError("Invalid native request ID")
++        started = observation_time()
++        with self.state_lock:
++            previous = self.target_receipts.get(request_id)
++            if previous is not None:
++                if previous["action"] != action or previous["target"] is not target:
++                    return 409, {"outcome": "invalid"}
++                return 200, dict(previous)
++        if not self.command_lock.acquire(blocking=False):
++            return 409, {"outcome": "busy"}
++        running = False
++        receipt = {"requestId": request_id, "action": action, "target": target}
++        try:
++            with self.state_lock:
++                if request_id in self.native_request_ids:
++                    return 409, {"outcome": "busy"}
++                self.native_request_ids.append(request_id)
++                self.target_receipts[request_id] = {**receipt, "outcome": "checking"}
++                if len(self.target_receipts) > MAX_TARGET_RECEIPTS:
++                    self.target_receipts.popitem(last=False)
++            if self.status().get("availability") != "online":
++                return self.decline_target(receipt, 503, "offline")
++
++            # Authenticate the configured Android device once. Under the same
++            # writer lock, reuse the observation both for admission and dispatch.
++            self.tv.connect()
++            if action == "mute-set":
++                before = self.read_audio()
++                current = before.get("muted")
++                if type(current) is not bool:
++                    return self.decline_target(receipt, 502, "unconfirmed")
++            else:
++                before = self.read_media()
++                error = self.playback_error(before, target)
++                if error:
++                    return self.decline_target(receipt, 409, error)
++                current = before.paused
++
++            if observation_time() - started >= TARGET_PREFLIGHT:
++                return self.decline_target(receipt, 503, "unconfirmed")
++            if current is target:
++                confirmed = {**receipt, "outcome": "confirmed", "observed": current}
++                with self.state_lock:
++                    self.target_receipts[request_id] = confirmed
++                return 200, confirmed
++            try:
++                # Readers see "running" only after a worker owns the writer lock.
++                with self.state_lock:
++                    Thread(target=self.finish_target, args=(receipt, before), daemon=True).start()
++                    running = True
++                    self.target_receipts[request_id] = {**receipt, "outcome": "running"}
++            except RuntimeError:
++                return self.decline_target(receipt, 503, "unconfirmed")
++            return 202, {**receipt, "outcome": "accepted"}
++        except DeviceUnavailable:
++            return self.decline_target(receipt, 503, "offline")
++        except OPERATION_ERRORS:
++            return self.decline_target(receipt, 502, "unconfirmed")
++        finally:
++            if not running:
++                self.command_lock.release()
++
++    def finish_target(self, receipt, before):
++        action, target = receipt["action"], receipt["target"]
++        final = {**receipt, "outcome": "unconfirmed"}
++        try:
++            if action == "mute-set":
++                try:
++                    self.tv.shell("input keyevent KEYCODE_VOLUME_MUTE", timeout=6)
++                except OPERATION_ERRORS:
++                    pass  # The toggle may already have been delivered. Never replay it.
++                deadline = observation_time() + TARGET_READBACK
++                while True:
++                    observed = self.read_audio().get("muted")
++                    if observed is target:
++                        final.update(outcome="confirmed", observed=observed)
++                        break
++                    if observation_time() >= deadline:
++                        break
++                    time.sleep(0.15)
++            else:
++                code, result = self.dispatch_playback(before, target, TARGET_READBACK)
++                if code == 200 and result.get("mediaPaused") is target:
++                    final.update(outcome="confirmed", observed=target)
++        except Exception:
++            LOG.warning("Native %s readback unavailable", action)
++        finally:
++            with self.state_lock:
++                self.target_receipts[receipt["requestId"]] = final
++                self.command_lock.release()
 +
 +    def start_native(self, action, request_id):
 +        if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
@@ -342,8 +487,8 @@ index 1653043..5b4299c 100644
              raise ValueError("Unknown TV action")
 -        extra_fields = {"navigate": {"keys"}, "volume-set": {"volume"}, "vpn-connect": set()}
 +        extra_fields = {"navigate": {"keys"}, "volume-set": {"volume"}, "vpn-connect": set(),
-+                        "mute-set": {"muted"}, "volume-percent": {"percent", "relative"}, "volume-steps": {"steps"},
-+                        "media-pause": set(), "media-play": set(),
++                        "mute-set": {"muted", "request_id"}, "volume-percent": {"percent", "relative"}, "volume-steps": {"steps"},
++                        "media-pause": {"request_id"}, "media-play": {"request_id"},
 +                        "youtube-start": set(), "youtube-launch": {"request_id"}, "vpn-start": {"request_id"}}
          if set(request) - {"action"} - extra_fields.get(action, {"app", "url", "id"}):
              raise ValueError("Unexpected TV command fields")
@@ -352,7 +497,7 @@ index 1653043..5b4299c 100644
          keys = request.get("keys")
          target_volume = request.get("volume")
          if action == "navigate" and (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_NAVIGATION_KEYS or
-@@ -344,6 +575,18 @@ class Executor:
+@@ -344,6 +713,21 @@ class Executor:
              raise ValueError("Invalid TV navigation keys")
          if action == "volume-set" and (type(target_volume) is not int or not 0 <= target_volume <= 1000):
              raise ValueError("Invalid volume")
@@ -363,6 +508,9 @@ index 1653043..5b4299c 100644
 +            raise ValueError("Invalid relative volume steps")
 +        if action == "mute-set" and type(target_mute) is not bool:
 +            raise ValueError("Invalid target mute")
++        if action in TARGET_ACTIONS and "request_id" in request:
++            target = target_mute if action == "mute-set" else action == "media-pause"
++            return self.start_target(action, target, request["request_id"])
 +        percent, relative = request.get("percent"), request.get("relative")
 +        if action == "volume-percent" and (
 +            type(relative) is not bool or type(percent) is not int or not (-100 if relative else 0) <= percent <= 100
@@ -371,7 +519,7 @@ index 1653043..5b4299c 100644
          if not self.command_lock.acquire(blocking=False):
              return 409, {"outcome": "busy"}
          dispatched = False
-@@ -354,15 +597,17 @@ class Executor:
+@@ -354,15 +738,17 @@ class Executor:
                      raise ValueError("Unknown app or saved action")
                  app = self.apps[target["app"]]
                  url = None
@@ -391,7 +539,7 @@ index 1653043..5b4299c 100644
              if action in {"open-app", "open-link", "saved"} and target["app"] == "vk-video":
                  packages = self.tv.shell("cmd package list packages -U --user 0 " + app["package"], timeout=4)
                  uid = re.search(r"(?m)^package:" + re.escape(app["package"]) + r" uid:([0-9]+)$", packages)
-@@ -380,11 +625,26 @@ class Executor:
+@@ -380,11 +766,26 @@ class Executor:
                      return 502, {"outcome": "unconfirmed"}
                  if not before["minVolume"] <= target_volume <= before["maxVolume"]:
                      raise ValueError("Volume outside the device range")
@@ -419,7 +567,7 @@ index 1653043..5b4299c 100644
                  if before["volume"] != target_volume:
                      self.tv.shell(f"cmd media_session volume --stream 3 --set {target_volume}", timeout=6)
                  return self.confirm_audio(action, before, target_volume)
-@@ -395,15 +655,10 @@ class Executor:
+@@ -395,15 +796,10 @@ class Executor:
                  if action in AUDIO:
                      return self.confirm_audio(action, before) if before else (502, {"outcome": "unconfirmed"})
                  return 200, {"outcome": "sent"}
@@ -438,7 +586,16 @@ index 1653043..5b4299c 100644
              if url:
                  command = "am start -W -a android.intent.action.VIEW -d " + shlex.quote(url)
              else:
-@@ -466,8 +721,9 @@ def serve(executor, port, token):
+@@ -451,6 +847,8 @@ def serve(executor, port, token):
+             if self.authorized():
+                 if self.path == "/v1/tv/status":
+                     self.respond(200, executor.status())
++                elif match := re.fullmatch(r"/v1/tv/receipts/([0-9a-f]{32})", self.path):
++                    self.respond(*executor.target_receipt(match[1]))
+                 else:
+                     self.respond(404, {"outcome": "unknown"})
+
+@@ -466,8 +864,9 @@ def serve(executor, port, token):
                      raise ValueError("Invalid TV request length")
                  self.connection.settimeout(4)
                  data = json.loads(self.rfile.read(length))

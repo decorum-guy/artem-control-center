@@ -89,6 +89,9 @@ def test_tv_ingress_session_status_revoke_and_asset_scope(tmp_path):
             {"action": "volume-set", "volume": False},
             {"action": "home", "volume": 30},
             {"action": "vpn-connect", "url": "https://example.org"},
+            {"action": "media-play"},
+            {"action": "mute-set", "muted": False, "request_id": "a" * 32},
+            {"action": "mute", "request_id": "a" * 32},
         ):
             assert request("/remote/api/command", payload=payload, cookie=cookie)[0] == 400
         assert len(executor.commands) == 4
