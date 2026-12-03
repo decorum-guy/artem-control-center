@@ -286,6 +286,12 @@ class State:
         with self.connect() as db:
             return [dict(row) for row in db.execute("SELECT * FROM targets ORDER BY id")]
 
+    def has_public_capacity(self, required):
+        with self.connect() as db:
+            used = db.execute("SELECT COUNT(*) FROM public_requests WHERE at > ?",
+                              (time.time() - 3600,)).fetchone()[0]
+        return used + required <= PUBLIC_API_BUDGET
+
     def reserve_public_request(self):
         with self.connect() as db:
             now = time.time()
@@ -351,7 +357,10 @@ def execute_adapter(target, sha, directory):
         with output.open("wb") as stream:
             if os.name != "nt":
                 output.chmod(0o600)
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.DEVNULL)
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
             try:
                 returncode = process.wait(timeout=35 * 60)
             except subprocess.TimeoutExpired:
@@ -403,6 +412,16 @@ def reconcile(config, state, github, adapter=execute_adapter, should_stop=None):
             if previous and previous["status"] in {"deploying", "uncertain"}:
                 state.set(kind, previous["revision"], "uncertain", "operator_recovery_required")
                 continue
+            if public_state is not None:
+                # Allow both main reads, plus the run, first jobs page, run
+                # detail and final refresh for each workflow. Without this
+                # check partial passes can spend quota as quickly as it ages
+                # out, leaving too little for an entire proof every time.
+                required = 4 + 4 * len(target["required_workflows"])
+                if not public_state.has_public_capacity(required):
+                    state.set(kind, previous["revision"] if previous else None,
+                              "waiting", "github_public_rate_limited")
+                    continue
             sha = None
             try:
                 sha = github.main(target)
@@ -605,4 +624,13 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if sys.stdout is None:
+        # Task Scheduler launches pythonw. Keep its bounded, sanitized JSON result
+        # and propagate the same exit code as the interactive console command.
+        result_path = Path(__file__).with_name("last-reconcile.json")
+        temporary = result_path.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream, contextlib.redirect_stdout(stream):
+            exit_code = main()
+        os.replace(temporary, result_path)
+        raise SystemExit(exit_code)
     raise SystemExit(main())

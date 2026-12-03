@@ -89,6 +89,9 @@ finally {
 $python = (Get-Command python -ErrorAction Stop).Source
 . (Join-Path $PSScriptRoot "install-auto-deploy.ps1") -PythonPath $python -ConfigPath "not-read-in-contract-test" -ContractTest
 $version = Get-ArtemStablePythonVersion -Executable $python
+$windowless = Get-ArtemScheduledPython -ConsolePython $python
+if ([IO.Path]::GetFileName($windowless) -ine "pythonw.exe") { throw "Scheduled task would allocate a console" }
+
 Assert-True ($version.major -eq 3 -and $version.minor -ge 9 -and -not $version.venv) "Stable native Python probe must survive PS5.1 argument quoting"
 
 # Relocate the actual adapter away from the checkout. Get-ArtemRuntimePaths
@@ -97,6 +100,14 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("artem-auto-deploy-contract-" + [guid]::NewGuid().ToString("N"))
 try {
     New-Item -ItemType Directory -Path $tempRoot | Out-Null
+    $workerCopy = Join-Path $tempRoot "auto_deploy.py"
+    Copy-Item (Join-Path $repo "scripts\auto-deploy\auto_deploy.py") $workerCopy
+    $missingConfig = Join-Path $tempRoot "missing.json"
+    $argument = '"{0}" reconcile --config "{1}"' -f $workerCopy, $missingConfig
+    $task = Start-Process -FilePath $windowless -ArgumentList $argument -Wait -PassThru
+    Assert-True ($task.ExitCode -eq 2) "Windowless Python must preserve the worker failure exit status"
+    $result = Get-Content (Join-Path $tempRoot "last-reconcile.json") -Raw | ConvertFrom-Json
+    Assert-True ($null -ne $result.error) "Worker error must be available after a windowless run"
     $relocated = Join-Path $tempRoot "stable adapter.ps1"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "apply-automatic-update.ps1") -Destination $relocated
     $actual = . $relocated -RepoRoot $repo -ExpectedTargetHead $target -PathsContractTest

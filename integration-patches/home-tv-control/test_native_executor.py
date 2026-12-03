@@ -4,10 +4,10 @@ import importlib.util
 import json
 from queue import Queue
 from threading import Event, Thread
-from time import monotonic, sleep
+from time import monotonic, perf_counter, sleep
 import sys
 import unittest
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -37,6 +37,7 @@ class FakeTV:
     def __init__(self):
         self.effects = []
         self.screen = "off"
+        self.focus = "fixture.home/Home"
         self.volume = 5
         self.muted = False
         self.vpn = False
@@ -65,9 +66,11 @@ class FakeTV:
         if command.startswith("dumpsys connectivity"):
             return "yes" if self.vpn else "no"
         if command.startswith("dumpsys window"):
-            return "focus com.google.android.youtube.tv/MainActivity"
+            return f"mCurrentFocus=Window{{abc u0 {self.focus}}}"
         self.effects.append(command)
-        if command == "input keyevent KEYCODE_VOLUME_MUTE":
+        if command.startswith("am start") and " -p com.google.android.youtube.tv" in command:
+            self.focus = "com.google.android.youtube.tv/MainActivity"
+        elif command == "input keyevent KEYCODE_VOLUME_MUTE":
             self.muted = not self.muted
         elif command.startswith("cmd media_session volume"):
             self.volume = int(command.rsplit(" ", 1)[-1])
@@ -184,18 +187,99 @@ class NativeExecutorHttpTests(unittest.TestCase):
             {"action": "volume-percent", "percent": 5, "relative": "false"},
             {"action": "volume-percent", "percent": -1, "relative": False},
             {"action": "volume-percent", "percent": 5, "relative": True, "volume": 5},
+            {"action": "volume-steps", "steps": [1, True]},
+            {"action": "volume-steps", "steps": []},
+            {"action": "volume-steps", "steps": [1] * 17},
+            {"action": "volume-steps", "steps": [101]},
+            {"action": "volume-steps", "steps": [-1], "relative": True},
         ]:
             with self.subTest(payload=payload):
                 self.assertEqual(self.post(**payload), (400, {"outcome": "invalid"}))
         self.assertEqual(self.tv.effects, [])
+
+    def test_volume_bursts_over_http_use_order_rounding_and_both_limits(self):
+        # STREAM_MUSIC spans 2..32. A 1% press must still move one physical step.
+        for start, steps, expected in [(5, [1, 1, 1, 1], 9), (9, [-1, -1, -1, -1], 5),
+                                       (5, [1, -1, 1, -1], 5), (32, [1, 1, -1], 31),
+                                       (2, [-1, 1], 3), (6, [10, -1, 3], 9)]:
+            with self.subTest(start=start, steps=steps):
+                self.tv.volume = start
+                self.tv.effects.clear()
+                code, result = self.post(action="volume-steps", steps=steps)
+                self.assertEqual((code, result["outcome"], result["audio"]["volume"], self.tv.volume),
+                                 (200, "confirmed", expected, expected))
+                self.assertEqual(len(self.tv.effects), int(start != expected))
+
+    def test_lost_readback_after_batch_write_does_not_repeat_the_write(self):
+        shell = self.tv.shell
+        def lose_audio_after_set(command, *, timeout):
+            output = shell(command, timeout=timeout)
+            if command.startswith("cmd media_session volume"):
+                self.tv.audio_unavailable = True
+            return output
+        self.tv.shell = lose_audio_after_set
+        self.assertEqual(self.post(action="volume-steps", steps=[1, 1]), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(self.tv.volume, 7)
+        self.assertEqual(len(self.tv.effects), 1)
 
 
     def status(self):
         return self.request(Request(f"http://127.0.0.1:{self.server.server_port}/v1/tv/status",
                                     headers={"Authorization": "Bearer " + self.token}))[1]
 
+    def test_native_youtube_preserves_current_app_after_blanking_and_on_repeat(self):
+        self.tv.focus = "com.google.android.youtube.tv/MainActivity"
+        self.assertEqual(self.tv.screen, "off")
+        for _ in range(2):
+            code, result = self.post(action="youtube-start")
+            self.assertEqual((code, result["outcome"], self.tv.screen), (200, "app-open", "on"))
+            self.assertFalse(result["playbackConfirmed"])
+        self.assertEqual(self.tv.effects, ["screen-on", "screen-on"])
+
+    def test_native_youtube_confirms_late_focus_after_lost_launch_reply(self):
+        shell = self.tv.shell
+        focus = iter(["mCurrentFocus=Window{1 u0 fixture.home/Home}", "mCurrentFocus=null",
+                      "mCurrentFocus=Window{2 u0 com.google.android.youtube.tv/MainActivity}"])
+
+        def transitioning(command, *, timeout):
+            if command.startswith("dumpsys window"):
+                return next(focus)
+            result = shell(command, timeout=timeout)
+            if command.startswith("am start"):
+                raise EXECUTOR.ControlError("lost reply after dispatch")
+            return result
+
+        self.tv.shell = transitioning
+        code, result = self.post(action="youtube-start")
+        self.assertEqual((code, result["outcome"]), (200, "app-open"))
+        self.assertEqual(sum(cmd.startswith("am start") for cmd in self.tv.effects), 1)
+
+    def test_native_youtube_requires_exact_observed_focus_even_if_android_accepts(self):
+        shell = self.tv.shell
+
+        def wrong_app(command, *, timeout):
+            if command.startswith("dumpsys window"):
+                return "mCurrentFocus=Window{abc u0 com.google.android.youtube.tv.other/MainActivity}"
+            return shell(command, timeout=timeout)
+
+        self.tv.shell = wrong_app
+        self.assertEqual(self.post(action="youtube-start"), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(sum(cmd.startswith("am start") for cmd in self.tv.effects), 1)
+
+    def test_native_youtube_requires_verified_screen_before_using_focus(self):
+        self.tv.focus = "com.google.android.youtube.tv/MainActivity"
+        with patch.object(self.tv, "snapshot", return_value={"screen": "off", "wakefulness": "Awake"}):
+            self.assertEqual(self.post(action="youtube-start"), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(self.tv.effects, [])
+
+    def test_phone_link_still_dispatches_while_youtube_is_focused(self):
+        self.tv.focus = "com.google.android.youtube.tv/MainActivity"
+        code, result = self.post(action="open-link", app="youtube", url="https://youtu.be/0123456789A")
+        self.assertEqual((code, result["outcome"], result["linkRequested"]), (200, "app-open", True))
+        self.assertEqual(sum("android.intent.action.VIEW" in cmd for cmd in self.tv.effects), 1)
+
     def test_native_vpn_http_reserves_executor_before_returning_and_reports_late(self):
-        self.executor.publish({"availability": "online", "vpn": False}, monotonic())
+        self.executor.publish({"availability": "online", "vpn": False}, perf_counter())
         release = Event()
         connect_happ = self.executor.connect_happ
 
@@ -225,10 +309,40 @@ class NativeExecutorHttpTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_stalled_vpn_poll_inside_one_windows_tick_cannot_undo_newer_observation(self):
+        # Simulate the coarse clock on the installed Windows Python. A full poll
+        # has already read False when the separate command observes a connection.
+        one_tick = SimpleNamespace(monotonic=lambda: 400.0, sleep=sleep, perf_counter=perf_counter)
+        captured, release = Event(), Event()
+        original_snapshot = self.tv.snapshot
+
+        def stalled_snapshot(action=None, payload=None):
+            snapshot = original_snapshot(action, payload)
+            captured.set()
+            release.wait(5)
+            return snapshot
+
+        with patch.object(EXECUTOR, "time", one_tick):
+            self.executor.refresh()
+            with patch.object(self.tv, "snapshot", stalled_snapshot):
+                poll = Thread(target=self.executor.refresh)
+                poll.start()
+                try:
+                    self.assertTrue(captured.wait(2))
+                    self.assertEqual(self.post(action="vpn-connect"), (200, {"outcome": "vpn-connected"}))
+                finally:
+                    release.set()
+                    poll.join(2)
+                self.assertFalse(poll.is_alive())
+            self.assertIs(self.status()["vpn"], True)
+            self.tv.vpn = False
+            self.executor.refresh()
+            self.assertIs(self.status()["vpn"], False)
+
     def test_native_vpn_survives_partial_commands_until_android_reports_disconnection(self):
         self.executor.refresh()
         self.assertIs(self.status()["vpn"], False)
-        earlier_poll = monotonic()
+        earlier_poll = perf_counter()
         request_id = "a" * 32
         self.assertEqual(self.post(action="vpn-start", request_id=request_id),
                          (202, {"outcome": "accepted", "requestId": request_id}))
@@ -255,8 +369,8 @@ class NativeExecutorHttpTests(unittest.TestCase):
 
     def test_screen_confirmation_does_not_extend_vpn_freshness_or_hide_new_poll(self):
         # The monitor started a fresh read before an unrelated screen command.
-        self.executor.publish({"availability": "online", "vpn": True}, monotonic() - 20)
-        poll_started = monotonic()
+        self.executor.publish({"availability": "online", "vpn": True}, perf_counter() - 20)
+        poll_started = perf_counter()
         self.assertEqual(self.post(action="screen-on")[0], 200)
         self.assertEqual(self.status()["availability"], "online")
         self.assertIsNone(self.status().get("vpn"))

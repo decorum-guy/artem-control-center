@@ -11,6 +11,7 @@ from homeassistant.helpers import discovery
 from .native_gateway import (
     COMMAND_EVENT, RESULT_EVENT, STATE_EVENT, NativeDeviceError, NativeGateway, validate_volume_value,
 )
+from .volume_cloud import volume_messages
 
 DOMAIN = "artem_native_devices"
 CONFIG_SCHEMA = vol.Schema({DOMAIN: vol.Schema({})}, extra=vol.ALLOW_EXTRA)
@@ -45,6 +46,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         return True
     native = NativeGateway(lambda payload: hass.bus.async_fire(COMMAND_EVENT, payload))
     hass.data[DOMAIN] = native
+    hass.data[f"{DOMAIN}.volume_messages"] = volume_messages
 
     @callback
     def on_native_state(event):
@@ -77,6 +79,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         for service in volume_services:
             hass.services.async_remove(DOMAIN, service)
         hass.data.pop(DOMAIN, None)
+        hass.data.pop(f"{DOMAIN}.volume_messages", None)
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_native)
     for platform in ("media_player", "button"):

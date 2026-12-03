@@ -16,6 +16,17 @@ function Get-ArtemStablePythonVersion {
     return $version
 }
 
+function Get-ArtemScheduledPython {
+    param([Parameter(Mandatory)][string]$ConsolePython)
+    if ([IO.Path]::GetFileName($ConsolePython) -ine "python.exe") { throw "Choose the console python.exe for the version probe" }
+    $windowless = Join-Path (Split-Path -Parent $ConsolePython) "pythonw.exe"
+    if (-not (Test-Path -LiteralPath $windowless -PathType Leaf) -or
+        (Get-Item -LiteralPath $windowless).VersionInfo.ProductVersion -ne (Get-Item -LiteralPath $ConsolePython).VersionInfo.ProductVersion) {
+        throw "The matching windowless Python interpreter is missing"
+    }
+    return $windowless
+}
+
 # Loads the actual native Python probe without reading config, changing ACLs or
 # registering a task. The Windows regression executes it under PowerShell 5.1.
 if ($ContractTest) { return }
@@ -89,6 +100,7 @@ Assert-ProtectedChild -Path $worker
 Assert-ProtectedChild -Path $adapter
 if ($python.StartsWith($repoRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw "Choose a stable system Python outside the checkout" }
 $null = Get-ArtemStablePythonVersion -Executable $python
+$scheduledPython = Get-ArtemScheduledPython -ConsolePython $python
 $existing = Get-ScheduledTask -TaskName "Artem Control Center Auto Deploy" -ErrorAction SilentlyContinue
 if ($null -ne $existing -and [string]$existing.State -eq "Running") { throw "Wait for the current worker transaction before replacing its code" }
 New-Item -ItemType Directory -Force -Path $stateRoot, $agentRoot | Out-Null
@@ -105,7 +117,7 @@ Move-Item -LiteralPath "$adapter.new" -Destination $adapter -Force
 Set-PrivateAcl -Path $worker -Directory $false
 Set-PrivateAcl -Path $adapter -Directory $false
 $arguments = '"{0}" reconcile --config "{1}"' -f $worker, $configFile
-$action = New-ScheduledTaskAction -Execute $python -Argument $arguments -WorkingDirectory $agentRoot
+$action = New-ScheduledTaskAction -Execute $scheduledPython -Argument $arguments -WorkingDirectory $agentRoot
 $timer = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $sid
 $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
