@@ -346,15 +346,11 @@ class MusicLibrary:
         self.liked_revision += 1
         self.feeds["youtube"].pages.pop(("LM", None), None)
         self.invalidate_search("youtube", "LM")
-        if self.current_likes is not None:
-            self.current_likes.invalidate("youtube")
 
     def invalidate_yandex_likes(self) -> None:
         self.feeds["yandex"].pages.pop(("likes", None), None)
         self.invalidate_search("yandex", "likes")
         self.yandex_liked_revision += 1
-        if self.current_likes is not None:
-            self.current_likes.invalidate("yandex")
 
     def can_like_yandex(self) -> bool:
         return self.yandex is not None and self.access().authorize(
@@ -479,49 +475,69 @@ class MusicLibrary:
         if self.like_lock.locked():
             raise HTTPException(409, "busy")
         async with self.like_lock:
-            key = None
-            try:
-                uid = await yandex._account()
-                if yandex.version() != version:
-                    raise MusicAuthRequired
-                key = (uid, track_id)
-                liked = await yandex.liked_track_ids(uid)
-                if yandex.version() != version:
-                    raise MusicAuthRequired
-                if track_id in liked:
-                    self.uncertain_likes.pop(key, None)
-                    self.invalidate_yandex_likes()
-                    return {"status": "already_liked"}
-                if key in self.uncertain_likes:
-                    return {"status": "unconfirmed"}
+            if self.current_likes:
+                async with self.current_likes.locks["yandex"]:
+                    return await self._like_yandex(track, version)
+            return await self._like_yandex(track, version)
 
-                def may_send() -> bool:
-                    allowed = yandex.version() == version and self.access().authorize(
-                        LIKE_CAPABILITY, gate_enabled=self.writes()).allowed
-                    if allowed:
-                        keep(self.uncertain_likes, key, None, 128)
-                    return allowed
-
-                try:
-                    if not await yandex.like_track(uid, track_id, may_send):
-                        return {"status": "blocked"}
-                except (MusicAuthRequired, MusicUnavailable):
-                    if key not in self.uncertain_likes:
-                        raise
-                if yandex.version() != version:
-                    return {"status": "unconfirmed"}
-                confirmed = await yandex.liked_track_ids(uid)
-                if yandex.version() != version or track_id not in confirmed:
-                    return {"status": "unconfirmed"}
+    async def _like_yandex(self, track, version):
+        yandex, track_id = self.yandex, track.source_id
+        key = None
+        try:
+            uid = await yandex._account()
+            if yandex.version() != version:
+                raise MusicAuthRequired
+            key = (uid, track_id)
+            reader = self.current_likes
+            if reader:
+                rating = await reader.yandex_rating(uid, track, version, force=key in self.uncertain_likes)
+                already_liked = rating[0] == "liked"
+            else:
+                already_liked = track_id in await yandex.liked_track_ids(uid)
+            if yandex.version() != version:
+                raise MusicAuthRequired
+            if already_liked:
+                if reader:
+                    reader.publish("yandex", track, version, rating)
                 self.uncertain_likes.pop(key, None)
                 self.invalidate_yandex_likes()
-                self.access().audit_capability(LIKE_CAPABILITY, result="confirmed")
-                return {"status": "liked"}
-            except (MusicAuthRequired, MusicUnavailable) as exc:
-                if key in self.uncertain_likes:
-                    return {"status": "unconfirmed"}
-                raise HTTPException(409 if isinstance(exc, MusicAuthRequired) else 503,
-                                    "auth_required" if isinstance(exc, MusicAuthRequired) else "source_unavailable") from exc
+                return {"status": "already_liked"}
+            if key in self.uncertain_likes:
+                return {"status": "unconfirmed"}
+
+            def may_send() -> bool:
+                allowed = yandex.version() == version and self.access().authorize(
+                    LIKE_CAPABILITY, gate_enabled=self.writes()).allowed
+                if allowed:
+                    keep(self.uncertain_likes, key, None, 128)
+                return allowed
+
+            try:
+                if not await yandex.like_track(uid, track_id, may_send):
+                    return {"status": "blocked"}
+            except (MusicAuthRequired, MusicUnavailable):
+                if key not in self.uncertain_likes:
+                    raise
+            if yandex.version() != version:
+                return {"status": "unconfirmed"}
+            if reader:
+                rating = await reader.yandex_rating(uid, track, version, force=True)
+                confirmed = rating[0] == "liked"
+            else:
+                confirmed = track_id in await yandex.liked_track_ids(uid)
+            if yandex.version() != version or not confirmed:
+                return {"status": "unconfirmed"}
+            self.uncertain_likes.pop(key, None)
+            self.invalidate_yandex_likes()
+            if reader:
+                reader.publish("yandex", track, version, rating)
+            self.access().audit_capability(LIKE_CAPABILITY, result="confirmed")
+            return {"status": "liked"}
+        except (MusicAuthRequired, MusicUnavailable) as exc:
+            if key in self.uncertain_likes:
+                return {"status": "unconfirmed"}
+            raise HTTPException(409 if isinstance(exc, MusicAuthRequired) else 503,
+                                "auth_required" if isinstance(exc, MusicAuthRequired) else "source_unavailable") from exc
 
     def can_play(self) -> bool:
         return self.station is not None and self.access().authorize(

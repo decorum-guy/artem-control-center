@@ -207,3 +207,12 @@ html[data-motion="full"] .cc-overlay {
     transition: none;
   }
 }
+
+.cc-overlay[data-anchored="true"] {
+  position: fixed;
+  margin: 0;
+  width: min(304px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(var(--cc-visible-height, 100dvh) - 16px);
+  box-sizing: border-box;
+}

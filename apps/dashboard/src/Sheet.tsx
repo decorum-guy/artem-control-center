@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -23,6 +24,7 @@ export interface OverlayFrameProps {
   closeOnEscape?: boolean;
   closeOnBackdrop?: boolean;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  anchorRef?: RefObject<HTMLElement | null>;
   restoreFocusRef?: RefObject<HTMLElement | null>;
   testId?: string;
   className?: string;
@@ -143,6 +145,7 @@ function OverlayFrame({
   closeOnBackdrop = true,
   initialFocusRef,
   restoreFocusRef,
+  anchorRef,
   testId,
   className
 }: OverlayFrameProps & { variant: OverlayVariant }) {
@@ -156,6 +159,58 @@ function OverlayFrame({
   const titleId = `${testId ?? "cc-overlay"}-${useId().replace(/:/g, "")}-title`;
   onCloseRef.current = onClose;
   canCloseRef.current = canClose;
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef?.current;
+    const surface = surfaceRef.current;
+    if (!anchor || !surface) return;
+    let frame = 0;
+    let last = "";
+    function place() {
+      if (!anchor || !surface) return;
+      const rect = anchor.getBoundingClientRect();
+      const visual = window.visualViewport;
+      const left = visual?.offsetLeft ?? 0;
+      const top = visual?.offsetTop ?? 0;
+      const width = visual?.width ?? window.innerWidth;
+      const height = visual?.height ?? window.innerHeight;
+      const box = surface.getBoundingClientRect();
+      const x = Math.max(left+8, Math.min(rect.right-box.width, left+width-box.width-8));
+      const above = rect.top-top-8;
+      const below = top+height-rect.bottom-8;
+      const y = above >= box.height+8 || above > below ? rect.top-box.height-8 : rect.bottom+8;
+      const coords = [Math.round(x), Math.round(Math.max(top+8, Math.min(top+height-box.height-8, y)))];
+      if (coords.join() !== last) {
+        surface.style.left = coords[0]+"px";
+        surface.style.top = coords[1]+"px";
+        last = coords.join();
+      }
+      frame = 0;
+    }
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(place);
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    const mutations = new MutationObserver(schedule);
+    observer?.observe(surface);
+    for (let node: HTMLElement | null = anchor; node; node = node.parentElement) {
+      observer?.observe(node);
+      mutations.observe(node, { attributes: true, attributeFilter: ["style", "class"] });
+    }
+    const events = ["scroll", "resize", "orientationchange", "transitionend", "pointermove"];
+    for (const event of events) window.addEventListener(event, schedule, true);
+    window.visualViewport?.addEventListener("scroll", schedule);
+    window.visualViewport?.addEventListener("resize", schedule);
+    place();
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      mutations.disconnect();
+      for (const event of events) window.removeEventListener(event, schedule, true);
+      window.visualViewport?.removeEventListener("scroll", schedule);
+      window.visualViewport?.removeEventListener("resize", schedule);
+    };
+  }, [anchorRef]);
 
   useBackgroundInert();
 
@@ -263,6 +318,7 @@ function OverlayFrame({
     >
       <section
         ref={surfaceRef}
+        data-anchored={anchorRef ? "true" : undefined}
         className={`cc-overlay cc-${variant}${className ? ` ${className}` : ""}`}
         role="dialog"
         aria-modal="true"

@@ -1,173 +1,230 @@
-"""Bounded, read-only provider ratings for the current Station recording."""
-
+"""One read-only warm-up per provider, shared with the verified write paths."""
 from __future__ import annotations
 
 import asyncio
-import time
 from collections import OrderedDict
+from contextlib import suppress
 from datetime import datetime, timezone
-from typing import Callable, TYPE_CHECKING
+from pathlib import Path
+import time
 from uuid import uuid4
 
-from .music_matching import Candidate, Track, match
+from .music_like_cache import (CHOICE_TTL, FAILURE_TTL, MATCH_TTL, NEGATIVE_TTL, RATING_TTL, VERIFIED_TTL,
+                               LikeCache, decode_candidate, encode_candidate, track_key)
+from .music_matching import Track, match
 from .youtube_music import MusicAuthRequired, MusicUnavailable
-
-if TYPE_CHECKING:
-    from .music_save import MusicSave
-    from .station_playback import StationPlaybackCollector
-    from .yandex_library import YandexLibrary
-
-RATING_TTL = 45
-FAILURE_TTL = 20
-MATCH_TTL = 300
-VERIFIED_TTL = 3600
 
 
 class CurrentTrackLikes:
-    """One refresh per provider/context, irrespective of browser tab count.
-
-    A negative Yandex state comes from its complete liked-ID index, and a
-    negative YouTube state from getRating on a verified, unambiguous video ID.
-    A missing/ambiguous match or a failed read never becomes ``not_liked``.
-    """
-
-    def __init__(self, station: StationPlaybackCollector, yandex: YandexLibrary | None,
-                 music: MusicSave | None, *,
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 monotonic: Callable[[], float] = time.monotonic):
+    def __init__(self, station, yandex, music, *, clock=lambda: datetime.now(timezone.utc),
+                 monotonic=time.monotonic, path: Path | None = None):
         self.station, self.yandex, self.music = station, yandex, music
         self.clock, self.monotonic = clock, monotonic
-        self.context: tuple | None = None
+        self.cache = LikeCache(path, clock)
+        self.index = None
+        self.context = None
         self.generation = uuid4().hex
-        self.results = {name: self._result("unknown") for name in ("yandex", "youtube")}
-        self.expires = {name: 0.0 for name in self.results}
-        self.epochs = {name: 0 for name in self.results}
+        self.results = {p: self._result("unknown") for p in ("yandex", "youtube")}
+        self.expires = dict.fromkeys(self.results, 0.0)
+        self.epochs = dict.fromkeys(self.results, 0)
+        self.locks = {p: asyncio.Lock() for p in self.results}
         self.tasks: dict[str, asyncio.Task] = {}
-        self.matches: OrderedDict[tuple, tuple[float, str, Candidate | None]] = OrderedDict()
-        self.verified: OrderedDict[tuple, float] = OrderedDict()
+        self.pending = {}
+        self.failures = {p: OrderedDict() for p in self.results}
         self.closed = False
+        if music is not None:
+            music.current_likes = self
 
     @staticmethod
-    def _result(state: str, checked_at: str | None = None) -> dict:
-        return {"state": state, "checkedAt": checked_at}
+    def _result(state, stamp=None):
+        return {"state": state, "checkedAt": stamp}
 
-    def _track(self) -> Track | None:
+    def _track(self):
         state, track = self.station.state, self.station.track
-        if state is None or state.status not in {"playing", "paused"} or track is None or not track.source_id:
+        if not state or state.status not in {"playing", "paused"} or not track or not track.source_id:
             return None
         return self.station.displayed_track(track.source_id, self.clock())
 
-    def _key(self, track: Track | None) -> tuple:
-        youtube = self.music.provider if self.music else None
-        return (
-            (track.source_id, track.generation, track.title, track.artist, track.duration, track.album) if track else None,
-            self.yandex.version() if self.yandex else None,
-            youtube.version() if youtube else None,
-        )
+    def _key(self, track):
+        provider = self.music.provider if self.music else None
+        version = getattr(provider, "version", None)
+        return ((track.source_id, track.generation, track.title, track.artist, track.duration, track.album)
+                if track else None, self.yandex.version() if self.yandex else None,
+                version() if callable(version) else version)
 
-    def _sync(self) -> tuple[Track | None, tuple]:
+    def invalidate(self, name):
+        self.epochs[name] += 1
+        self.failures[name].clear()
+        self.expires[name] = 0
+        self.results[name] = self._result("unknown")
+        self.pending.pop(name, None)
+
+    async def on_playback_change(self):
+        if self._key(self._track()) != self.context:
+            self.projection()
+
+    def projection(self):
         track = self._track()
         key = self._key(track)
         if key != self.context:
+            for n, name in enumerate(self.results, 1):
+                if self.context and self.context[n] != key[n]:
+                    self.cache.clear_provider(name)
+                    if name == "yandex":
+                        self.index = None
+                self.invalidate(name)
             self.context, self.generation = key, uuid4().hex
-            for provider in self.results:
-                self.invalidate(provider)
-        return track, key
-
-    def invalidate(self, provider: str) -> None:
-        self.epochs[provider] += 1
-        self.expires[provider] = 0
-        self.results[provider] = self._result("unknown")
-        pending = self.tasks.pop(provider, None)
-        if pending is not None and not pending.done():
-            pending.cancel()
-
-    def projection(self) -> dict:
-        track, key = self._sync()
-        if track is not None and not self.closed:
-            for provider in self.results:
-                task = self.tasks.get(provider)
-                if self.monotonic() >= self.expires[provider] and (task is None or task.done()):
-                    if self.results[provider]["state"] == "unknown":
-                        self.results[provider] = self._result("checking")
-                    self.tasks[provider] = asyncio.create_task(
-                        self._refresh(provider, track, key, self.epochs[provider]), name=f"current-like-{provider}",
-                    )
+        if track and not self.closed:
+            for name in self.results:
+                if self.monotonic() < self.expires[name]:
+                    continue
+                self.pending[name] = (track, key, self.epochs[name])
+                previous = self.results[name]
+                if previous["state"] in {"unknown", "liked", "not_liked"}:
+                    self.results[name] = self._result("checking", previous["checkedAt"])
+                if name not in self.tasks or self.tasks[name].done():
+                    self.tasks[name] = asyncio.create_task(self._drain(name), name=f"current-like-{name}")
         return {"trackId": track.source_id if track else None, "generation": self.generation,
-                **{name: dict(value) for name, value in self.results.items()}}
+                **{name: value.copy() for name, value in self.results.items()}}
 
-    async def _refresh(self, name: str, track: Track, context: tuple, epoch: int) -> None:
+    async def _drain(self, name):
+        while name in self.pending and not self.closed:
+            track, context, epoch = self.pending.pop(name)
+            async with self.locks[name]:
+                if self.epochs[name] != epoch or self.monotonic() < self.expires[name]:
+                    continue
+                try:
+                    if name == "yandex":
+                        if self.yandex is None or context[1] is None:
+                            raise MusicAuthRequired
+                        account = await self.yandex._account()
+                        result = await self.yandex_rating(account, track, context[1])
+                    else:
+                        provider = self.music.provider if self.music else None
+                        if provider is None or context[2] is None:
+                            raise MusicAuthRequired
+                        session = await provider.sign_in()
+                        if session.generation != context[2]:
+                            raise MusicAuthRequired
+                        candidate, choices = await self.youtube_match(session, track)
+                        if candidate is None:
+                            result = ("ambiguous" if choices else "no_match", None)
+                        elif not await self.youtube_verify(session, candidate):
+                            result = ("no_match", None)
+                        else:
+                            result = await self.youtube_rating(session, candidate)
+                except MusicAuthRequired:
+                    result = ("auth_required", None)
+                except Exception:
+                    result = ("unavailable", None)
+                if self.epochs[name] == epoch and self._key(self._track()) == context:
+                    self._display(name, result)
+
+    def _display(self, name, result):
+        state, stamp = result
+        ttl = FAILURE_TTL if not stamp else max(0, RATING_TTL - (self.clock()-datetime.fromisoformat(stamp)).total_seconds())
+        self.results[name] = self._result(state, stamp)
+        self.expires[name] = self.monotonic() + ttl
+
+    def publish(self, name, track, version, result):
+        now = self._track()
+        key = self._key(now)
+        if now and key == self.context and key[1 if name == "yandex" else 2] == version and track_key(now) == track_key(track):
+            self.epochs[name] += 1
+            self.pending.pop(name, None)
+            self._display(name, result)
+
+    async def _read_stage(self, name, key, read, *, force=False):
+        failures = self.failures[name]
+        failure = failures.get(key)
+        if not force and failure and self.monotonic() < failure[0]:
+            raise failure[1]()
         try:
-            async with asyncio.timeout(25):
-                state = await (self._yandex(track, context[1]) if name == "yandex"
-                               else self._youtube(track, context[2]))
-        except MusicAuthRequired:
-            state = "auth_required"
-        except (MusicUnavailable, TimeoutError):
-            state = "unavailable"
-        except Exception:
-            state = "unavailable"
-        # Neither late account responses nor an older read racing a like may
-        # become the displayed state. No credentials or raw provider payloads escape.
-        if (self.closed or self.epochs[name] != epoch or self._key(self._track()) != context):
-            return
-        checked = self.clock().isoformat() if state in {"liked", "not_liked"} else None
-        self.results[name] = self._result(state, checked)
-        self.expires[name] = self.monotonic() + (RATING_TTL if checked else FAILURE_TTL)
+            result = await read()
+        except (MusicUnavailable, MusicAuthRequired) as exc:
+            failures[key] = (self.monotonic() + FAILURE_TTL, type(exc))
+            failures.move_to_end(key)
+            if len(failures) > 64:
+                failures.popitem(last=False)
+            raise
+        failures.pop(key, None)
+        return result
 
-    async def _yandex(self, track: Track, version: object) -> str:
-        if self.yandex is None or version is None:
-            return "auth_required"
-        uid = await self.yandex._account()
-        liked = await self.yandex.liked_track_ids(uid)
+    async def yandex_rating(self, uid, track, version, *, force=False):
         if self.yandex.version() != version:
             raise MusicAuthRequired
-        return "liked" if track.source_id in liked else "not_liked"
+        identity = track_key(track)
+        item = self.cache.get("yandex", uid, "rating", identity)
+        if not force and item and item[0] in ("liked", "not_liked"):
+            return item
+        stamp = self.clock()
+        cached = self.index
+        if force or not cached or cached[:2] != (uid, version) or not 0 <= (stamp - cached[2]).total_seconds() < RATING_TTL:
+            ids = await self._read_stage("yandex", (version, uid, "index"), lambda: self.yandex.liked_track_ids(uid), force=force)
+            if self.yandex.version() != version:
+                raise MusicAuthRequired
+            stamp = self.clock()
+            self.index = (uid, version, stamp, ids)
+        else:
+            stamp, ids = cached[2:]
+        return self.cache.put("yandex", uid, "rating", identity,
+                              "liked" if track.source_id in ids else "not_liked", RATING_TTL, observed=stamp)
 
-    async def _youtube(self, track: Track, version: object) -> str:
-        music = self.music
-        if music is None or music.provider is None or version is None:
-            return "auth_required"
-        provider = music.provider
-        session = await provider.sign_in()
-        if session.generation != version:
-            raise MusicAuthRequired
-        key = (version, track.source_id, track.title, track.artist, track.duration, track.album)
-        candidate = music.saved.get((session.generation, track.source_id))
-        if candidate is None:
-            known = self.matches.get(key)
-            if known and self.monotonic() < known[0]:
-                _, state, candidate = known
-                if candidate is None:
-                    return state
-            else:
-                candidate, choices = match(track, await provider.search(session, track))
-                provider.require_current(session)
-                state = "ambiguous" if choices else "no_match" if candidate is None else "checking"
-                self.matches[key] = (self.monotonic() + MATCH_TTL, state, candidate)
-                self.matches.move_to_end(key)
-                if len(self.matches) > 64:
-                    self.matches.popitem(last=False)
-                if candidate is None:
-                    return state
-        verified_key = (version, candidate.video_id)
-        if self.monotonic() >= self.verified.get(verified_key, 0):
-            if not await provider.verify_song(session, candidate.video_id):
-                return "no_match"
-            provider.require_current(session)
-            self.verified[verified_key] = self.monotonic() + VERIFIED_TTL
-            self.verified.move_to_end(verified_key)
-            if len(self.verified) > 64:
-                self.verified.popitem(last=False)
-        rating = await provider.rating(session, candidate)
+    async def youtube_match(self, session, track):
+        provider = self.music.provider
         provider.require_current(session)
-        if rating not in {"like", "none", "dislike"}:
-            raise MusicUnavailable
-        return "liked" if rating == "like" else "not_liked"
+        identity, account = track_key(track), session.channel_id
+        existing = self.cache.get("youtube", account, "match", identity)
+        if existing:
+            with suppress(ValueError, TypeError, IndexError):
+                single, options = existing[0]
+                if isinstance(options, list) and len(options) <= 8:
+                    return decode_candidate(single) if single is not None else None, [decode_candidate(x) for x in options]
+        rows = await self._read_stage("youtube", (session.generation, identity, "search"), lambda: provider.search(session, track))
+        candidate, choices = match(track, rows)
+        provider.require_current(session)
+        self.cache.put("youtube", account, "match", identity,
+                       [encode_candidate(candidate) if candidate else None, [encode_candidate(c) for c in choices]],
+                       MATCH_TTL if candidate else NEGATIVE_TTL)
+        return candidate, choices
 
-    async def close(self) -> None:
+    def remember_choice(self, session, track, candidate):
+        self.music.provider.require_current(session)
+        self.cache.put("youtube", session.channel_id, "match", track_key(track),
+                       [encode_candidate(candidate), []], CHOICE_TTL)
+
+    async def youtube_verify(self, session, candidate):
+        provider = self.music.provider
+        provider.require_current(session)
+        key = ("youtube", session.channel_id, "verified", candidate.video_id)
+        item = self.cache.get(*key)
+        if item and type(item[0]) is bool:
+            return item[0]
+        verified = await self._read_stage("youtube", (session.generation, candidate.video_id, "verify"),
+                                          lambda: provider.verify_song(session, candidate.video_id))
+        provider.require_current(session)
+        self.cache.put(*key, verified, VERIFIED_TTL if verified else NEGATIVE_TTL)
+        return verified
+
+    async def youtube_rating(self, session, candidate, *, force=False):
+        provider = self.music.provider
+        provider.require_current(session)
+        key = ("youtube", session.channel_id, "rating", candidate.video_id)
+        item = self.cache.get(*key)
+        if not force and item and item[0] in ("liked", "not_liked"):
+            return item
+        rating = await self._read_stage("youtube", (session.generation, candidate.video_id, "rating"),
+                                        lambda: provider.rating(session, candidate), force=force)
+        provider.require_current(session)
+        if rating not in ("like", "none", "dislike"):
+            raise MusicUnavailable
+        return self.cache.put(*key, "liked" if rating == "like" else "not_liked", RATING_TTL)
+
+    async def close(self):
         self.closed = True
+        self.pending.clear()
         for task in self.tasks.values():
             task.cancel()
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
         self.tasks.clear()
+        self.cache.close()

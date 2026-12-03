@@ -186,7 +186,11 @@ class YandexLibrary:
         if playlist == "likes":
             response = await self._request("GET", f"/users/{uid}/likes/tracks", limit=INDEX_BYTES,
                                            params={"if-modified-since-revision": 0})
-            rows = response.get("library", {}).get("tracks") if isinstance(response, dict) else None
+            library = response.get("library") if isinstance(response, dict) else None
+            rows = library.get("tracks") if isinstance(library, dict) else None
+            if isinstance(rows, list) and (library.get("hasMore") or library.get("next")
+                    or library.get("trackCount", len(rows)) != len(rows)):
+                raise MusicUnavailable
         elif match := PLAYLIST_ID.fullmatch(playlist):
             owner, kind = match.groups()
             response = await self._request("GET", f"/users/{owner}/playlists/{kind}", limit=INDEX_BYTES,

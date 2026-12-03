@@ -52,6 +52,9 @@ class YouTube:
             raise self.error
         return MusicSession(self.current, "fixture-token", "fixture-channel", "@example", 0)
 
+    def is_current(self, session):
+        return self.current == session.generation
+
     def require_current(self, session):
         if session.generation != self.current:
             raise MusicAuthRequired
@@ -252,5 +255,101 @@ def test_revoked_auth_and_unknown_ratings_clear_previous_like_instead_of_becomin
         await settle(reader)
         assert reader.projection()["youtube"] == {"state": "unavailable", "checkedAt": None}
         assert youtube.verifications == 1
+        await reader.close()
+    asyncio.run(run())
+
+
+def test_warming_latest_only_and_restart_reuses_verified_account_cache(tmp_path):
+    async def run():
+        from types import SimpleNamespace
+        path = tmp_path / "ratings.sqlite3"
+        station, ya, yt, old, clock, _ = setup()
+        await old.close()
+        save = SimpleNamespace(provider=yt, saved={})
+        make = lambda: CurrentTrackLikes(station, ya, save, path=path, clock=lambda: clock[0])
+        reader = make()
+        station.on_change = reader.on_playback_change
+        await observe(station)
+        await settle(reader)
+        assert [yt.searches, yt.verifications, yt.ratings, ya.reads] == [1, 1, 1, 1]
+        await observe(station)
+        for _ in range(10):
+            reader.projection()
+        await settle(reader)
+        await reader.close()
+        reader = make()
+        station.on_change = reader.on_playback_change
+        reader.projection()
+        await settle(reader)
+        assert reader.projection()["youtube"]["state"] == "not_liked"
+        assert [yt.searches, yt.verifications, yt.ratings, ya.reads] == [1, 1, 1, 1]
+        yt.wait = asyncio.Event()
+        await observe(station, "2")
+        await asyncio.sleep(0)
+        for identity in ("3", "4", "5"):
+            await observe(station, identity)
+            reader.projection()
+        assert len(reader.tasks) <= 2 and len(reader.pending) <= 2
+        yt.wait.set()
+        await settle(reader)
+        assert reader.projection()["trackId"] == "5"
+        assert yt.searches <= 3 and ya.reads == 2  # one full account index per process
+        await reader.close()
+        path.write_bytes(b"damaged optional cache")
+        reader = make()
+        reader.projection()
+        await settle(reader)
+        assert reader.projection()["youtube"]["state"] == "not_liked"
+        await reader.close()
+    asyncio.run(run())
+
+
+def test_independent_readback_published_before_music_library_check(tmp_path):
+    from panel_agent.access_policy import AccessPolicyStore
+    from panel_agent.music_save import MusicSave
+    from panel_agent.music_library import MusicLibrary
+
+    async def run():
+        station, ya, yt, old, clock, _ = setup()
+        await old.close()
+        ya.liked.clear()
+        access = AccessPolicyStore(tmp_path / "access.json")
+        access.set_profile("standard")
+        save = MusicSave(station, yt, target="media_player.fixture", access=lambda: access,
+                         writes=lambda: True, clock=lambda: clock[0])
+        lib = MusicLibrary(station, ya, None, access=lambda: access, writes=lambda: True,
+                           paired_track=save.paired_track)
+        reader = lib.current_likes = CurrentTrackLikes(station, ya, save, clock=lambda: clock[0])
+        station.on_change = reader.on_playback_change
+        save.on_new_like = lib.invalidate_youtube_likes
+        verifying, release = asyncio.Event(), asyncio.Event()
+        writes = []
+        async def rate(session, candidate):
+            writes.append("youtube")
+            yt.value = "like"
+        async def in_library(session, identity):
+            verifying.set()
+            await release.wait()
+            return True
+        async def ya_rate(uid, identity, may_send):
+            assert may_send()
+            writes.append("yandex")
+            ya.liked.add(identity)
+            return True
+        yt.rate, yt.liked, ya.like_track = rate, in_library, ya_rate
+        await observe(station)
+        reader.projection()
+        save.start_manual("1")
+        await asyncio.wait_for(verifying.wait(), 2)
+        assert reader.projection()["youtube"]["state"] == "liked"
+        assert yt.searches == yt.verifications == 1 and yt.ratings == 2
+        assert (await lib.like_captured(station.track, ya.version()))["status"] == "liked"
+        assert reader.projection()["yandex"]["state"] == "liked" and ya.reads == 2
+        release.set()
+        await save.task
+        reader.projection()
+        await settle(reader)
+        assert writes == ["youtube", "yandex"] and yt.ratings == ya.reads == 2
+        assert save.paired_track(SONG.video_id) == "1"
         await reader.close()
     asyncio.run(run())
