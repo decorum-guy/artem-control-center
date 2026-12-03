@@ -109,8 +109,8 @@ test.describe("Overview V2 safe grid foundation", () => {
     });
     await page.goto("/overview");
     const station = page.getByTestId("overview-station-mini-widget");
-    await expect(station.getByRole("button", { name: /Музыка/ })).toBeVisible();
-    await station.getByRole("button", { name: /Музыка/ }).click();
+    await expect(station.getByRole("button", { name: "🎵 Музыка", exact: true })).toBeVisible();
+    await station.getByRole("button", { name: "🎵 Музыка", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "Что включить?" });
     await expect(sheet).toBeVisible();
     await expect(sheet.locator(".station-presets__row")).toHaveCount(3);
