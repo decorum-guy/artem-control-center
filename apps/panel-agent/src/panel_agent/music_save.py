@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
@@ -17,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .access_policy import AccessPolicyStore, parse_datetime
 from .alice_voice_feedback import AliceVoiceFeedback
+from .music_like_cache import LinkChanged
 from .music_matching import Candidate, Track, match
 from .station_playback import StationPlaybackCollector
 from .youtube_music import MusicAuthRequired, MusicProxyUnavailable, MusicSession, MusicUnavailable, OAuthChannelMismatch, YouTubeMusic
@@ -58,6 +60,8 @@ class Operation:
     provider_results: dict[str, str] = field(default_factory=dict)
     origin: str = "manual"
     requested_at: datetime | None = None
+    edit_link: bool = False
+    link_revision: int | None = None
     voice_epoch: int = 0
     completion_attempted: bool = False
     acknowledgment: asyncio.Task | None = None
@@ -80,6 +84,7 @@ class MusicSave:
         self.yandex_allowed: Callable[[], bool] | None = None
         self.session: MusicSession | None = None
         self.operation: Operation | None = None
+        self.comparisons: OrderedDict[str, Operation] = OrderedDict()
         self.task: asyncio.Task | None = None
         self.seen: OrderedDict[str, None] = OrderedDict()
         self.uncertain: OrderedDict[tuple[bytes, str], None] = OrderedDict()
@@ -179,8 +184,14 @@ class MusicSave:
                             else "auth_required")
                 op.versions.clear()
                 op.completion_attempted = True
-            elif (self.clock() - op.changed_at).total_seconds() > CHOICE_SECONDS:
+            elif op.status == "choose_source" and (self.clock() - op.changed_at).total_seconds() > CHOICE_SECONDS:
                 self.operation = None
+
+    def _busy(self):
+        op = self.operation
+        return ((self.task is not None and not self.task.done()) or
+                (op is not None and op.status.startswith("choose_")
+                 and (self.clock() - op.changed_at).total_seconds() <= CHOICE_SECONDS))
 
     def connection_status(self) -> str:
         self._prune()
@@ -212,7 +223,7 @@ class MusicSave:
                 "destination": "Понравившаяся музыка", "operation": result, "busyEvents": self.busy_events,
                 "canChoose": bool(op and not changed_accounts and self._operation_allowed(op)
                                   and (op.status == "choose_source" or self.allowed() and self.session is not None)),
-                "canStart": self.allowed() and self.provider is not None}
+                "canStart": self.allowed() and self.provider is not None and not self._busy()}
 
     def paired_track(self, video_id: str) -> str | None:
         self._prune()
@@ -240,8 +251,7 @@ class MusicSave:
         self._prune()
         # New known speech suppresses an older completion even if this action is busy.
         self.voice_epoch += 1
-        if (self.task is not None and not self.task.done()
-                or self.operation is not None and self.operation.status.startswith("choose_")):
+        if self._busy():
             self.busy_events = min(self.busy_events + 1, 9999)
             return
         # Snapshot context synchronously before authorization and any network await.
@@ -261,22 +271,52 @@ class MusicSave:
             self._acknowledge(op, "working", min(fired, now))
             self.task = asyncio.create_task(self._run(op), name="music-save")
 
-    def start_manual(self, track_id: str) -> None:
+    def start_manual(self, track_id: str, *, edit_revision: int | None = None, generation: str | None = None) -> None:
         self._prune()
         if not self.allowed():
             raise HTTPException(403, "music_write_blocked")
         if self.provider is None:
             raise HTTPException(409, "auth_required")
-        if (self.task is not None and not self.task.done()
-                or self.operation is not None and self.operation.status.startswith("choose_")):
+        if self._busy():
             raise HTTPException(409, "music_busy")
         now = self.clock()
         track = self.station.displayed_track(track_id, now)
         if track is None:
             raise HTTPException(409, "track_changed")
-        op = self.operation = Operation(title=track.title, track=track, source_options=(track,), changed_at=now,
+        if edit_revision is not None:
+            self.check_link_context(track, edit_revision, generation)
+        op = self.operation = Operation(edit_link=edit_revision is not None, link_revision=edit_revision, title=track.title, track=track, source_options=(track,), changed_at=now,
                                         youtube_version=self._youtube_version())
         self.task = asyncio.create_task(self._run(op), name="music-save-manual")
+
+    def check_link_context(self, track, revision, generation):
+        reader = self.current_likes
+        if not self.allowed():
+            raise HTTPException(403, "music_write_blocked")
+        if not reader or not track or reader.projection()["generation"] != generation:
+            raise HTTPException(409, "track_changed")
+        try:
+            current_revision = reader.links.read(track.source_id)[0]
+        except (sqlite3.Error, ValueError):
+            raise HTTPException(503, "link_unavailable") from None
+        if current_revision != revision:
+            raise HTTPException(409, "link_changed")
+
+    def reset_link(self, track_id, revision, generation):
+        track = self.station.displayed_track(track_id, self.clock())
+        self.check_link_context(track, revision, generation)
+        if self.task is not None and not self.task.done():
+            raise HTTPException(409, "music_busy")
+        # All code through the compare-and-swap is synchronous on the agent loop.
+        try:
+            self.current_likes.update_link(track, revision, None)
+        except LinkChanged:
+            raise HTTPException(409, "link_changed") from None
+        except (sqlite3.Error, ValueError):
+            raise HTTPException(503, "link_unavailable") from None
+        for key in list(self.saved):
+            if key[1] == track_id:
+                self.saved.pop(key)
 
     async def _run(self, op: Operation, choice: Candidate | None = None) -> None:
         if op.track is None and len(op.source_options) > 1:
@@ -318,6 +358,10 @@ class MusicSave:
             self.connection = ("wrong_channel" if isinstance(exc, OAuthChannelMismatch)
                                else "auth_required" if self.provider else "not_configured")
             self._state(op, "auth_required")
+        except LinkChanged:
+            self._state(op, "link_changed")
+        except (sqlite3.Error, ValueError):
+            self._state(op, "link_unavailable")
         except MusicUnavailable as exc:
             self.connection = "proxy_unavailable" if isinstance(exc, MusicProxyUnavailable) else "unavailable"
             self._state(op, "unavailable")
@@ -332,8 +376,19 @@ class MusicSave:
     async def _match_and_save(self, op, choice):
         provider, session, track = self.provider, op.session, op.track
         chosen = choice is not None
-        if choice is None and self.current_likes:
-            choice, choices = await self.current_likes.youtube_match(session, track)
+        reader = self.current_likes
+        if reader:
+            revision, _ = reader.link(session, track)
+            if op.link_revision is not None and revision != op.link_revision:
+                raise LinkChanged
+            op.link_revision = revision
+        if choice is None and reader:
+            if op.edit_link:
+                exact, choices = await reader.catalog_match(session, track, refresh=True)
+                if exact:
+                    choices = [exact]
+            else:
+                choice, choices = await reader.youtube_match(session, track)
         elif choice is None:
             choice = self.saved.get((session.generation, track.source_id))
             if choice is None:
@@ -343,6 +398,9 @@ class MusicSave:
             if choices:
                 op.versions = choices
                 self._state(op, "choose_version")
+                self.comparisons[op.id] = op
+                if len(self.comparisons) > 16:
+                    self.comparisons.popitem(last=False)
             else:
                 self._state(op, "no_match")
             return
@@ -395,8 +453,16 @@ class MusicSave:
             return
         key = (session.generation, candidate.video_id)
         if reader:
+            if not self.allowed():
+                self._state(op, "blocked")
+                return
             if chosen:
-                reader.remember_choice(session, op.track, candidate)
+                self.provider.require_current(session)
+                op.link_revision = reader.update_link(op.track, op.link_revision, candidate)
+                self.saved.pop((session.generation, op.track.source_id), None)
+                if op.edit_link:
+                    self._state(op, "link_saved")
+                    return
             rating = await reader.youtube_rating(session, candidate, force=key in self.uncertain)
             already_liked = rating[0] == "liked"
         else:
@@ -431,7 +497,7 @@ class MusicSave:
                 return
         self.uncertain.pop(key, None)
         if reader and rating:
-            reader.publish("youtube", op.track, session.generation, rating)
+            reader.publish("youtube", op.track, session.generation, rating, link_revision=op.link_revision)
         try:
             in_music = await self.provider.liked(session, candidate.video_id)
         except (MusicUnavailable, MusicAuthRequired):
@@ -451,11 +517,15 @@ class MusicSave:
 
     def choose(self, identity: str, stage: str, choice_id: str) -> None:
         self._prune()
-        op = self.operation
-        if op is None or op.id != identity or op.status != stage:
+        op = self.comparisons.get(identity) if stage == "choose_version" else self.operation
+        if op is None or op.id != identity or op.status != stage or self._changed_accounts(op):
             raise HTTPException(409, "music_choice_expired")
         if not (self._operation_allowed(op) if stage == "choose_source" else self.allowed()):
             raise HTTPException(403, "music_write_blocked")
+        if self.task and not self.task.done() or self.operation is not op and self._busy():
+            raise HTTPException(409, "music_busy")
+        if op.link_revision is not None and self.current_likes.links.read(op.track.source_id)[0] != op.link_revision:
+            raise HTTPException(409, "link_changed")
         # A later manual choice gets its result in the panel, not an unsolicited
         # late reply to the original voice request.
         op.completion_attempted = True
@@ -468,6 +538,8 @@ class MusicSave:
             choice = next((item for item in op.versions if item.video_id == choice_id), None)
             if choice is None:
                 raise HTTPException(422, "invalid_music_choice")
+        self.comparisons.pop(op.id, None)
+        self.operation = op
         self._state(op, "working")
         self.task = asyncio.create_task(self._run(op, choice), name="music-save-choice")
 
@@ -504,6 +576,11 @@ class ManualMusicSave(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     trackId: str = Field(pattern=r"^[0-9]{1,20}$")
+
+
+class LinkIntent(ManualMusicSave):
+    revision: int = Field(ge=0, strict=True)
+    generation: str = Field(min_length=1, max_length=64)
 
 
 class MusicChoice(BaseModel):
@@ -553,6 +630,18 @@ def build_music_save_router(service: MusicSave | None) -> APIRouter:
     async def start(payload: ManualMusicSave, request: Request):
         target = ready(request)
         target.start_manual(payload.trackId)
+        return target.projection()
+
+    @router.post("/link/options")
+    async def link_options(payload: LinkIntent, request: Request):
+        target = ready(request)
+        target.start_manual(payload.trackId, edit_revision=payload.revision, generation=payload.generation)
+        return target.projection()
+
+    @router.post("/link/reset")
+    async def link_reset(payload: LinkIntent, request: Request):
+        target = ready(request)
+        target.reset_link(payload.trackId, payload.revision, payload.generation)
         return target.projection()
 
     @router.post("/verify")

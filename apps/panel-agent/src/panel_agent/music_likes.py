@@ -6,11 +6,12 @@ from collections import OrderedDict
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+import sqlite3
 import time
 from uuid import uuid4
 
-from .music_like_cache import (CHOICE_TTL, FAILURE_TTL, MATCH_TTL, NEGATIVE_TTL, RATING_TTL, VERIFIED_TTL,
-                               LikeCache, decode_candidate, encode_candidate, track_key)
+from .music_like_cache import (FAILURE_TTL, MATCH_TTL, NEGATIVE_TTL, RATING_TTL, VERIFIED_TTL,
+                               LikeCache, ManualLinks, decode_candidate, encode_candidate, track_key)
 from .music_matching import Track, match
 from .youtube_music import MusicAuthRequired, MusicUnavailable
 
@@ -21,6 +22,8 @@ class CurrentTrackLikes:
         self.station, self.yandex, self.music = station, yandex, music
         self.clock, self.monotonic = clock, monotonic
         self.cache = LikeCache(path, clock)
+        self.links = ManualLinks(path)
+        self.failure_since = {}
         self.index = None
         self.context = None
         self.generation = uuid4().hex
@@ -62,6 +65,7 @@ class CurrentTrackLikes:
     def invalidate(self, name):
         self.epochs[name] += 1
         self.failures[name].clear()
+        self.failure_since.pop(name, None)
         self.expires[name] = 0
         self.results[name] = self._result("unknown")
         self.pending.pop(name, None)
@@ -92,7 +96,17 @@ class CurrentTrackLikes:
                     self.results[name] = self._refresh_result("checking", previous)
                 if name not in self.tasks or self.tasks[name].done():
                     self.tasks[name] = asyncio.create_task(self._drain(name), name=f"current-like-{name}")
-        return {"trackId": track.source_id if track else None, "generation": self.generation,
+        link = None
+        revision = None
+        if track and track.source_id:
+            try:
+                revision, candidate = self.links.read(track.source_id)
+                if candidate:
+                    link = {"id": candidate.video_id, "title": candidate.title, "artist": candidate.artist,
+                            "origin": "manual"}
+            except (sqlite3.Error, ValueError, OSError):
+                pass  # Keep Yandex independently available. YouTube reads fail closed.
+        return {"link": link, "linkRevision": revision, "trackId": track.source_id if track else None, "generation": self.generation,
                 **{name: value.copy() for name, value in self.results.items()}}
 
     async def _drain(self, name):
@@ -118,7 +132,7 @@ class CurrentTrackLikes:
                         if candidate is None:
                             result = ("ambiguous" if choices else "no_match", None)
                         elif not await self.youtube_verify(session, candidate):
-                            result = ("no_match", None)
+                            result = ("linked_unavailable" if self.links.read(track.source_id)[1] else "no_match", None)
                         else:
                             result = await self.youtube_rating(session, candidate)
                 except MusicAuthRequired:
@@ -133,7 +147,8 @@ class CurrentTrackLikes:
     def _refresh_result(self, state, previous):
         known = previous.get("lastKnown", previous["state"])
         if known in {"liked", "not_liked"} and previous["checkedAt"]:
-            return {"state": state, "checkedAt": previous["checkedAt"], "lastKnown": known}
+            return {"state": state, "checkedAt": previous["checkedAt"], "lastKnown": known,
+                    **({"persistentFailure": True} if previous.get("persistentFailure") else {})}
         return self._result(state)
 
     def _display(self, name, result):
@@ -141,9 +156,17 @@ class CurrentTrackLikes:
         ttl = FAILURE_TTL if not stamp else max(0, RATING_TTL - (self.clock()-datetime.fromisoformat(stamp)).total_seconds())
         self.results[name] = (self._refresh_result(state, self.results[name]) if state == "unavailable"
                               else self._result(state, stamp))
+        if state == "unavailable":
+            since = self.failure_since.setdefault(name, self.monotonic())
+            if self.monotonic() - since >= FAILURE_TTL:
+                self.results[name]["persistentFailure"] = True
+        else:
+            self.failure_since.pop(name, None)
         self.expires[name] = self.monotonic() + ttl
 
-    def publish(self, name, track, version, result):
+    def publish(self, name, track, version, result, *, link_revision=None):
+        if name == "youtube" and link_revision is not None and self.links.read(track.source_id)[0] != link_revision:
+            return
         now = self._track()
         if now is None or self.context is None or now.started_at != track.started_at:
             return
@@ -193,28 +216,46 @@ class CurrentTrackLikes:
         return self.cache.put("yandex", uid, "rating", identity,
                               "liked" if track.source_id in ids else "not_liked", RATING_TTL, observed=stamp)
 
+    def link(self, session, track):
+        revision, candidate = self.links.read(track.source_id)
+        if not revision and track.source_id:
+            legacy = self.cache.legacy_choice(session.channel_id, track)
+            if legacy:
+                revision = self.links.change(track.source_id, 0, legacy)
+                candidate = legacy
+        return revision, candidate
+
     async def youtube_match(self, session, track):
+        self.music.provider.require_current(session)
+        _, manual = self.link(session, track)
+        if manual:
+            return manual, []
+        return await self.catalog_match(session, track)
+
+    async def catalog_match(self, session, track, *, refresh=False):
         provider = self.music.provider
         provider.require_current(session)
         identity, account = track_key(track), session.channel_id
-        existing = self.cache.get("youtube", account, "match", identity)
-        if existing:
+        existing = self.cache.get("youtube", account, "catalog-v2", identity)
+        if existing and not refresh:
             with suppress(ValueError, TypeError, IndexError):
                 single, options = existing[0]
                 if isinstance(options, list) and len(options) <= 8:
                     return decode_candidate(single) if single is not None else None, [decode_candidate(x) for x in options]
-        rows = await self._read_stage("youtube", (session.generation, identity, "search"), lambda: provider.search(session, track))
+        rows = await self._read_stage("youtube", (session.generation, identity, "search"), lambda: provider.search(session, track), force=refresh)
         candidate, choices = match(track, rows)
         provider.require_current(session)
-        self.cache.put("youtube", account, "match", identity,
+        self.cache.put("youtube", account, "catalog-v2", identity,
                        [encode_candidate(candidate) if candidate else None, [encode_candidate(c) for c in choices]],
                        MATCH_TTL if candidate else NEGATIVE_TTL)
         return candidate, choices
 
-    def remember_choice(self, session, track, candidate):
-        self.music.provider.require_current(session)
-        self.cache.put("youtube", session.channel_id, "match", track_key(track),
-                       [encode_candidate(candidate), []], CHOICE_TTL)
+    def update_link(self, track, revision, candidate):
+        new_revision = self.links.change(track.source_id, revision, candidate)
+        if self.context and self.context[0] and self.context[0][0] == track.source_id:
+            self.invalidate("youtube")
+            self.generation = uuid4().hex
+        return new_revision
 
     async def youtube_verify(self, session, candidate):
         provider = self.music.provider
@@ -251,3 +292,4 @@ class CurrentTrackLikes:
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
         self.tasks.clear()
         self.cache.close()
+        self.links.close()

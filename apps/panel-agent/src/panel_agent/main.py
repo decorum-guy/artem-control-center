@@ -368,7 +368,8 @@ if MODE in {"production", "read_only"} and os.getenv("PANEL_MUSIC_LIBRARY_ENABLE
         music_save.yandex_version = music_library.yandex_like_version
         music_save.yandex_allowed = music_library.can_like_yandex
     local_data = os.getenv("LOCALAPPDATA")
-    likes_path = Path(local_data) / "ArtemControlCenter" / "music-likes.sqlite3" if local_data and MODE == "production" else None
+    data_home = Path(local_data) if local_data else Path.home() / ".local" / "share"
+    likes_path = data_home / "ArtemControlCenter" / "music-likes.sqlite3" if MODE == "production" else None
     music_library.current_likes = CurrentTrackLikes(station_playback, yandex_library, music_save, path=likes_path)
 
     async def station_changed():
