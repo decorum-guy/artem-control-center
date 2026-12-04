@@ -137,6 +137,6 @@ describe("like result semantics", () => {
   it("names each destination of a partially successful voice command", () => {
     expect(musicSaveResultText({ id: "voice-test", status: "partial", title: "Тестовая песня", options: [],
       origin: "voice", destinations: ["yandex", "youtube"], providerResults: { yandex: "liked", youtube: "no_match" }
-    })).toBe("В Яндексе лайк подтверждён. В YouTube не найдена подходящая запись.");
+    })).toBe("В Яндексе лайк поставлен. В YouTube не найдена подходящая запись.");
   });
 });
