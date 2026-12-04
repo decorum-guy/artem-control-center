@@ -1,5 +1,5 @@
 diff --git a/scripts/tv_executor.py b/scripts/tv_executor.py
-index 1653043..03b6d78 100644
+index 1653043..6c70d2b 100644
 --- a/scripts/tv_executor.py
 +++ b/scripts/tv_executor.py
 @@ -1,4 +1,5 @@
@@ -8,7 +8,12 @@ index 1653043..03b6d78 100644
  import argparse
  import hmac
  from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-@@ -11,7 +12,7 @@ from threading import Lock, Thread
+@@ -7,11 +8,12 @@ import logging
+ from pathlib import Path
+ import re
+ import shlex
++from subprocess import TimeoutExpired
+ from threading import Lock, Thread
  import time
  from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
@@ -17,7 +22,7 @@ index 1653043..03b6d78 100644
 
  KEYS = {
      "up": "DPAD_UP", "down": "DPAD_DOWN", "left": "DPAD_LEFT", "right": "DPAD_RIGHT",
-@@ -26,14 +27,69 @@ APPS = {
+@@ -26,14 +28,91 @@ APPS = {
                  "standard_launcher": True},
  }
  ACTIONS = {*KEYS, "screen-on", "screen-off", "open-app", "open-link", "saved",
@@ -48,24 +53,46 @@ index 1653043..03b6d78 100644
 +MEDIA_DEFAULT = re.compile(r"^ *Media button session is ([\w.]+)/([^\n]+?) \(userId=(\d+)\)\s*$", re.MULTILINE)
 +
 +
-+def active_media(output):
++class AdmissionReadError(ControlError):
++    """Bounded, non-sensitive reason for a failed pre-dispatch observation."""
++
++
++def active_media(output, *, check_completeness=False):
 +    defaults = MEDIA_DEFAULT.findall(output)
-+    if len(defaults) != 1 or "Sessions Stack - have " not in output:
++    stack_header = re.search(r"^ *Sessions Stack - have (\d+) sessions?:? *$", output, re.MULTILINE)
++    if not stack_header:
++        if check_completeness:
++            raise AdmissionReadError("snapshot-incomplete")
 +        return None
-+    stack = output.split("Sessions Stack - have ", 1)[1]
++    stack = output[stack_header.end():]
 +    sessions = list(MEDIA_HEADER.finditer(stack))
++    if check_completeness:
++        default_lines = re.findall(r"^ *Media button session is (.*)$", output, re.MULTILINE)
++        if (len(default_lines) != 1 or (not defaults and default_lines[0].strip() != "null")
++                or len(sessions) != int(stack_header[1])):
++            raise AdmissionReadError("snapshot-incomplete")
++    if len(defaults) != 1:
++        return None
 +    candidates = []
 +    matches = 0
 +    for index, header in enumerate(sessions):
 +        package, tag, user = header.groups()
 +        end = sessions[index + 1].start() if index + 1 < len(sessions) else len(stack)
 +        record = stack[header.end():end]
-+        if not re.search(r"^ *active=true\s*$", record, re.MULTILINE) or tag != defaults[0][1]:
++        if tag != defaults[0][1]:
++            continue
++        active = re.search(r"^ *active=(true|false) *$", record, re.MULTILINE)
++        if check_completeness and not active:
++            raise AdmissionReadError("snapshot-incomplete")
++        if not active or active[1] != "true":
 +            continue
 +        matches += 1
 +        if header.groups() != defaults[0]:
 +            continue
 +        owner = re.search(r"^ *ownerPid=(\d+), ownerUid=(\d+), userId=(\d+)", record, re.MULTILINE)
++        if check_completeness and (not owner or not re.search(
++                r"^ *state=(?:null *$|PlaybackState \{state=\d+,.*?\bactions=\d+)", record, re.MULTILINE)):
++            raise AdmissionReadError("snapshot-incomplete")
 +        playback = re.search(r"^ *state=PlaybackState \{state=([23]),[^\n]*?\bactions=(\d+)", record, re.MULTILINE)
 +        if owner and owner[3] == user and playback:
 +            candidates.append(MediaSession((package, tag, user, owner[1], owner[2]),
@@ -89,7 +116,7 @@ index 1653043..03b6d78 100644
  def valid_url(value, app):
      if not isinstance(value, str) or not value or len(value) > 2048 or any(
          c.isspace() or ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value
-@@ -111,6 +167,15 @@ class Executor:
+@@ -111,6 +190,15 @@ class Executor:
      def __init__(self, tv, config):
          self.tv = tv
          self.command_lock = Lock()
@@ -105,7 +132,7 @@ index 1653043..03b6d78 100644
          self.state_lock = Lock()
          self.state = {"availability": "connecting"}
          self.checked = 0
-@@ -130,8 +195,16 @@ class Executor:
+@@ -130,8 +218,16 @@ class Executor:
                  raise ValueError("Saved links require a link-enabled app")
              valid_url(target["url"], target["app"])
 
@@ -122,7 +149,7 @@ index 1653043..03b6d78 100644
              if started >= self.checked:
                  before = (self.state.get("availability"), self.state.get("connection"))
                  after = (state.get("availability"), state.get("connection"))
-@@ -144,6 +217,18 @@ class Executor:
+@@ -144,6 +240,18 @@ class Executor:
          return self.tv.snapshot(payload=self.tv.guard_payload(self.addresses))
 
      def read_audio(self):
@@ -141,35 +168,56 @@ index 1653043..03b6d78 100644
          audio = self.tv.shell("dumpsys audio | grep -A8 '^- STREAM_MUSIC:' | head -9", timeout=5)
          volume = re.search(r"streamVolume:(\d+)", audio)
          mute = re.search(r"Muted: (true|false)", audio)
-@@ -155,8 +240,87 @@ class Executor:
+@@ -155,8 +263,108 @@ class Executor:
              state.update(minVolume=int(minimum[1]), maxVolume=int(maximum[1]))
          return state
 
-+    def read_media(self, *, authenticate=False):
++    def read_media(self, *, authenticate=False, timeout=1.2):
 +        started = observation_time()
 +        session = None
 +        try:
 +            # Drop titles, metadata and queues on Android before transferring the snapshot.
 +            fields = ("dumpsys media_session | sed -nE "
 +                      r"'/Media button session is |Sessions Stack - have | \(userId=[0-9]+\)$|"
-+                      r"^[[:space:]]*(active=|ownerPid=)/p; "
++                      r"^[[:space:]]*(active=|ownerPid=|state=null)/p; "
 +                      r"s/^( *state=PlaybackState \{state=[0-9]+),.* actions=([0-9]+).*$/\1, actions=\2/p'")
 +            if authenticate:
 +                # Same allowlisted ADB transport, board tuple and media snapshot in one round trip.
 +                fields = "getprop ro.product.device; getprop ro.product.name; getprop ro.product.board; " + fields
-+            output = self.tv.shell(fields, timeout=1.2)
++            output = self.tv.shell(fields, timeout=timeout)
 +            if authenticate:
 +                lines = output.splitlines()
++                if len(lines) < 3 or not all(lines[:3]):
++                    raise AdmissionReadError("board-incomplete")
 +                if tuple(lines[:3]) != BOARD:
-+                    raise ControlError("Unverified Android board")
++                    raise AdmissionReadError("board-mismatch")
 +                output = "\n".join(lines[3:])
-+            session = active_media(output)
++            session = active_media(output, check_completeness=authenticate)
 +            return session
 +        finally:
 +            with self.state_lock:
 +                if started >= self.media_observed_at:
 +                    self.media_paused = session.paused if session and session.actions & TRANSPORT_ACTIONS else None
 +                    self.media_observed_at = started
++
++    def playback_admission(self, request_id, started):
++        timeout = 1.2  # Keep the existing first-read allowance, including for a no-op.
++        for attempt in (1, 2):
++            try:
++                return self.read_media(authenticate=True, timeout=timeout)
++            except DeviceUnavailable:
++                raise
++            except AdmissionReadError as error:
++                reason = str(error)
++            except OPERATION_ERRORS as error:
++                reason = "adb-timeout" if isinstance(error.__cause__, TimeoutExpired) else "adb-read-error"
++            remaining = TARGET_PREFLIGHT - (observation_time() - started)
++            LOG.info("Playback %s admission attempt %d failed %s %d ms", request_id, attempt, reason,
++                     (observation_time() - started) * 1000)
++            if attempt == 2 or remaining <= 0 or reason == "board-mismatch":
++                raise AdmissionReadError(reason)
++            # Repeat only the read. Both observations share the original dispatch budget.
++            timeout = remaining
 +
 +    def playback_error(self, session, paused):
 +        if session is None:
@@ -230,7 +278,7 @@ index 1653043..03b6d78 100644
          try:
              self.tv.connect()
          except DeviceUnavailable:
-@@ -184,6 +348,10 @@ class Executor:
+@@ -184,6 +392,10 @@ class Executor:
              self.publish({**state, **self.read_audio()}, started)
          except OPERATION_ERRORS:
              LOG.warning("TV audio readback unavailable")
@@ -241,7 +289,7 @@ index 1653043..03b6d78 100644
 
      def maintain(self):
          try:
-@@ -266,7 +434,17 @@ class Executor:
+@@ -266,7 +478,17 @@ class Executor:
 
      def status(self):
          with self.state_lock:
@@ -260,7 +308,7 @@ index 1653043..03b6d78 100644
          policy_result = self.policy_result if state.get("boot") == self.boot and self.boot else "unknown"
          guard_result = (self.guard_result if state.get("boot") == self.boot and self.boot else "unknown")
          state = {**state, "maintenance": {
-@@ -277,7 +455,8 @@ class Executor:
+@@ -277,7 +499,8 @@ class Executor:
                   "settled": "not-needed"}.get(self.happ_launch, "unknown")
                  if state.get("boot") == self.boot and self.boot else "unknown",
          }}
@@ -270,7 +318,7 @@ index 1653043..03b6d78 100644
                  "apps": [{"id": k, "label": v["label"], "links": bool(v.get("links"))}
                                     for k, v in self.apps.items()],
                  "saved": [{"id": k, "label": v["label"]} for k, v in self.saved.items()],
-@@ -288,7 +467,9 @@ class Executor:
+@@ -288,7 +511,9 @@ class Executor:
              observed = self.read_audio()
              if action == "mute":
                  confirmed = before["muted"] is not None and observed["muted"] is not None and before["muted"] != observed["muted"]
@@ -281,7 +329,7 @@ index 1653043..03b6d78 100644
                  confirmed = observed["volume"] == target
              else:
                  old, new = before["volume"], observed["volume"]
-@@ -297,18 +478,54 @@ class Executor:
+@@ -297,18 +522,54 @@ class Executor:
                  with self.state_lock:
                      if self.state.get("availability") == "online":
                          self.state = {**self.state, **observed}
@@ -339,7 +387,7 @@ index 1653043..03b6d78 100644
 
          if vpn_ready():
              return 200, {"outcome": "vpn-already-connected"}
-@@ -330,13 +547,191 @@ class Executor:
+@@ -330,13 +591,195 @@ class Executor:
              time.sleep(0.65)
          return 502, {"outcome": "unconfirmed"}
 
@@ -366,9 +414,11 @@ index 1653043..03b6d78 100644
 +                return 404, {"outcome": "unknown"}
 +            return 200, dict(receipt)
 +
-+    def decline_target(self, receipt, code, outcome):
++    def decline_target(self, receipt, code, outcome, reason=None):
 +        LOG.info("Target %s admission declined %s", receipt["requestId"], outcome)
 +        final = {**receipt, "outcome": outcome, "reserved": False}
++        if reason:
++            final["reason"] = reason
 +        with self.state_lock:
 +            self.target_receipts[receipt["requestId"]] = final
 +        return code, final
@@ -407,7 +457,7 @@ index 1653043..03b6d78 100644
 +                if type(current) is not bool:
 +                    return self.decline_target(receipt, 502, "unconfirmed")
 +            else:
-+                before = self.read_media(authenticate=True)
++                before = self.playback_admission(request_id, started)
 +                LOG.info("Playback %s admission read %d ms", request_id, (observation_time() - started) * 1000)
 +                error = self.playback_error(before, target)
 +                if error:
@@ -422,7 +472,7 @@ index 1653043..03b6d78 100644
 +                return 200, confirmed
 +            if observation_time() - started >= TARGET_PREFLIGHT:
 +                LOG.info("Target %s admission expired", request_id)
-+                return self.decline_target(receipt, 503, "unconfirmed")
++                return self.decline_target(receipt, 503, "unconfirmed", "admission-expired")
 +            try:
 +                # Readers see "running" only after a worker owns the writer lock.
 +                with self.state_lock:
@@ -434,7 +484,9 @@ index 1653043..03b6d78 100644
 +                return self.decline_target(receipt, 503, "unconfirmed")
 +            return 202, {**receipt, "outcome": "accepted"}
 +        except DeviceUnavailable:
-+            return self.decline_target(receipt, 503, "offline")
++            return self.decline_target(receipt, 503, "offline", "adb-offline")
++        except AdmissionReadError as error:
++            return self.decline_target(receipt, 502, "unconfirmed", str(error))
 +        except OPERATION_ERRORS:
 +            return self.decline_target(receipt, 502, "unconfirmed")
 +        finally:
@@ -532,7 +584,7 @@ index 1653043..03b6d78 100644
          keys = request.get("keys")
          target_volume = request.get("volume")
          if action == "navigate" and (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_NAVIGATION_KEYS or
-@@ -344,6 +739,21 @@ class Executor:
+@@ -344,6 +787,21 @@ class Executor:
              raise ValueError("Invalid TV navigation keys")
          if action == "volume-set" and (type(target_volume) is not int or not 0 <= target_volume <= 1000):
              raise ValueError("Invalid volume")
@@ -554,7 +606,7 @@ index 1653043..03b6d78 100644
          if not self.command_lock.acquire(blocking=False):
              return 409, {"outcome": "busy"}
          dispatched = False
-@@ -354,15 +764,17 @@ class Executor:
+@@ -354,15 +812,17 @@ class Executor:
                      raise ValueError("Unknown app or saved action")
                  app = self.apps[target["app"]]
                  url = None
@@ -574,7 +626,7 @@ index 1653043..03b6d78 100644
              if action in {"open-app", "open-link", "saved"} and target["app"] == "vk-video":
                  packages = self.tv.shell("cmd package list packages -U --user 0 " + app["package"], timeout=4)
                  uid = re.search(r"(?m)^package:" + re.escape(app["package"]) + r" uid:([0-9]+)$", packages)
-@@ -380,11 +792,26 @@ class Executor:
+@@ -380,11 +840,26 @@ class Executor:
                      return 502, {"outcome": "unconfirmed"}
                  if not before["minVolume"] <= target_volume <= before["maxVolume"]:
                      raise ValueError("Volume outside the device range")
@@ -602,7 +654,7 @@ index 1653043..03b6d78 100644
                  if before["volume"] != target_volume:
                      self.tv.shell(f"cmd media_session volume --stream 3 --set {target_volume}", timeout=6)
                  return self.confirm_audio(action, before, target_volume)
-@@ -395,15 +822,10 @@ class Executor:
+@@ -395,15 +870,10 @@ class Executor:
                  if action in AUDIO:
                      return self.confirm_audio(action, before) if before else (502, {"outcome": "unconfirmed"})
                  return 200, {"outcome": "sent"}
@@ -621,7 +673,7 @@ index 1653043..03b6d78 100644
              if url:
                  command = "am start -W -a android.intent.action.VIEW -d " + shlex.quote(url)
              else:
-@@ -451,6 +873,8 @@ def serve(executor, port, token):
+@@ -451,6 +921,8 @@ def serve(executor, port, token):
              if self.authorized():
                  if self.path == "/v1/tv/status":
                      self.respond(200, executor.status())
@@ -630,7 +682,7 @@ index 1653043..03b6d78 100644
                  else:
                      self.respond(404, {"outcome": "unknown"})
 
-@@ -466,8 +890,9 @@ def serve(executor, port, token):
+@@ -466,8 +938,9 @@ def serve(executor, port, token):
                      raise ValueError("Invalid TV request length")
                  self.connection.settimeout(4)
                  data = json.loads(self.rfile.read(length))
