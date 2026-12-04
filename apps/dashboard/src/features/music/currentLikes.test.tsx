@@ -96,7 +96,19 @@ describe("current track like readback", () => {
     await render("123");
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(latest.data?.yandex.state).toBe("liked");
+    expect(latest.failed).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(latest.failed).toBe(false);
+  });
+
+  it("signals sustained transport loss after the provider retry window and clears it on recovery", async () => {
+    fetcher.mockResolvedValueOnce(response(snapshot())).mockResolvedValue(response({}, false));
+    await render("123");
+    for (let i = 0; i < 7; i++) await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(latest.failed).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(latest.failed).toBe(true);
+    fetcher.mockResolvedValue(response(snapshot()));
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(latest.failed).toBe(false);
   });

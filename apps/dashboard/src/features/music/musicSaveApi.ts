@@ -26,6 +26,9 @@ export interface MusicProjection {
 }
 
 export const resultLabels: Record<string, string> = {
+  link_saved: "Выбор сохранён.",
+  link_changed: "Выбор уже изменился. Откройте список заново.",
+  link_unavailable: "Не удалось сохранить или прочитать выбор.",
   working: "Проверяем песню…",
   choose_source: "Какая песня играла, когда ты произнёс команду?",
   choose_version: "Какую запись сохранить?",
@@ -58,6 +61,8 @@ export function providerLikeResult(provider: "yandex" | "youtube", status: strin
 }
 
 export function musicSaveResultText(operation: NonNullable<MusicProjection["operation"]>): string {
+  if (operation.status.startsWith("link_")) return resultLabels[operation.status];
+  if (operation.status === "choose_version" && operation.options.length === 1) return "Подтвердите эту запись.";
   if (operation.status === "working" || operation.status.startsWith("choose_")) {
     return resultLabels[operation.status] ?? "Проверяем песню…";
   }
@@ -70,7 +75,7 @@ export function musicSaveResultText(operation: NonNullable<MusicProjection["oper
 
 export const musicSaveEndpoint = "/api/v1/station/music-save";
 
-export async function submitMusicSave(path: "start" | "choose", body: object): Promise<MusicProjection> {
+export async function submitMusicSave(path: "start" | "choose" | "link/options" | "link/reset", body: object): Promise<MusicProjection> {
   const response = await fetch(`${musicSaveEndpoint}/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Panel-Intent": "music-save" },

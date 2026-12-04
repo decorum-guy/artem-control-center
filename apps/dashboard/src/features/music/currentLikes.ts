@@ -1,23 +1,26 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 export type CurrentLikeState = "liked" | "not_liked" | "unknown" | "checking"
-  | "unavailable" | "auth_required" | "no_match" | "ambiguous";
+  | "unavailable" | "auth_required" | "no_match" | "ambiguous" | "linked_unavailable";
 
 export interface ProviderLike {
   state: CurrentLikeState;
   checkedAt: string | null;
+  persistentFailure?: boolean;
   lastKnown?: "liked" | "not_liked";
 }
 
 export interface CurrentLikes {
   trackId: string | null;
   generation: string;
+  link?: { id: string; title: string; artist: string; origin: "manual" } | null;
+  linkRevision?: number | null;
   yandex: ProviderLike;
   youtube: ProviderLike;
 }
 
 const states = new Set<CurrentLikeState>([
-  "liked", "not_liked", "unknown", "checking", "unavailable", "auth_required", "no_match", "ambiguous"
+  "liked", "not_liked", "unknown", "checking", "unavailable", "auth_required", "no_match", "ambiguous", "linked_unavailable"
 ]);
 
 function isProviderLike(value: unknown): value is ProviderLike {
@@ -34,18 +37,22 @@ export function readCurrentLikes(value: unknown): CurrentLikes {
   const data = value as Partial<CurrentLikes>;
   if (!(data.trackId === null || (typeof data.trackId === "string" && /^[0-9]{1,20}$/.test(data.trackId)))
     || typeof data.generation !== "string" || !data.generation
+    || (data.linkRevision != null && (!Number.isSafeInteger(data.linkRevision) || data.linkRevision < 0))
+    || (data.link != null && (typeof data.link !== "object" || data.link.origin !== "manual"
+      || !/^[A-Za-z0-9_-]{11}$/.test(data.link.id) || typeof data.link.title !== "string" || typeof data.link.artist !== "string"))
     || !isProviderLike(data.yandex) || !isProviderLike(data.youtube)) throw new Error("Invalid likes state");
   return data as CurrentLikes;
 }
 
 export const likeStateLabels: Record<CurrentLikeState, string> = {
-  liked: "Лайк подтверждён",
+  liked: "Лайк поставлен",
   not_liked: "Лайка нет",
   unknown: "Лайк ещё не проверен",
-  checking: "Проверяем лайк…",
+  checking: "Лайк ещё не проверен",
   unavailable: "Не удалось проверить лайк",
   auth_required: "Нужно подключить аккаунт",
   no_match: "Подходящая запись не найдена",
+  linked_unavailable: "Выбранная запись недоступна",
   ambiguous: "Нужно выбрать запись"
 };
 
@@ -55,15 +62,14 @@ export function presentLike(value: ProviderLike | undefined, failed: boolean) {
   const known = value?.lastKnown ?? value?.state;
   const stale = (status === "checking" || status === "unavailable") && (known === "liked" || known === "not_liked");
   const state = stale ? known : status;
-  const description = stale
-    ? [known === "liked" ? "Ранее лайк подтверждён" : "Ранее лайка не было",
-      status === "checking" ? "обновляем" : "сейчас не удалось проверить"].join(" · ")
-    : likeStateLabels[status];
-  return { state, status, description, stale };
+  const description = failed || value?.persistentFailure
+    ? (stale ? likeStateLabels[state] + " · Проверка недоступна" : likeStateLabels.unavailable)
+    : likeStateLabels[state];
+  return { state, status, description };
 }
 
-type Snapshot = { data: CurrentLikes | null; failed: boolean };
-const empty: Snapshot = { data: null, failed: false };
+type Snapshot = { data: CurrentLikes | null; failed: boolean; readUnavailable: boolean };
+const empty: Snapshot = { data: null, failed: false, readUnavailable: false };
 let snapshot = empty;
 const listeners = new Set<() => void>();
 let owners = 0;
@@ -71,6 +77,7 @@ let activeTrack: string | null = null;
 let controller: AbortController | null = null;
 let timer: number | undefined;
 let epoch = 0;
+let firstTransportFailure = 0;
 
 function publish(next: Snapshot) {
   snapshot = next;
@@ -98,10 +105,14 @@ async function poll() {
     const next = readCurrentLikes(await response.json());
     if (revision !== epoch) return;
     if (request.signal.aborted) throw new Error("Likes read timed out");
-    publish({ data: next.trackId === activeTrack ? next : null, failed: false });
+    firstTransportFailure = 0;
+    publish({ data: next.trackId === activeTrack ? next : null, failed: false, readUnavailable: false });
     if (next.yandex.state === "checking" || next.youtube.state === "checking") delay = 1000;
   } catch {
-    if (revision === epoch) publish({ data: snapshot.data, failed: true });
+    if (revision === epoch) {
+      firstTransportFailure ||= Date.now();
+      publish({ data: snapshot.data, readUnavailable: true, failed: !snapshot.data || Date.now() - firstTransportFailure >= 20000 });
+    }
   } finally {
     window.clearTimeout(timeout);
     if (revision === epoch) {
@@ -123,6 +134,7 @@ function retain(trackId: string | null) {
   if (trackId && activeTrack !== trackId) {
     stop();
     activeTrack = trackId;
+    firstTransportFailure = 0;
     publish(empty);
     void poll();
   }
@@ -144,7 +156,7 @@ export function useCurrentLikes(trackId: string | null, operationKey = "") {
     lastOperation.current = operationKey;
   }, [operationKey, trackId]);
   const matching = trackId && view.data?.trackId === trackId ? view.data : null;
-  return { data: matching, failed: matching !== null && view.failed, unavailable: view.failed, refresh };
+  return { data: matching, failed: matching !== null && view.failed, unavailable: view.failed, readUnavailable: view.readUnavailable, refresh };
 }
 
 // The shell keeps warming the same store as routes and dialogs mount/unmount.

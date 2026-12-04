@@ -1,0 +1,15 @@
+.candidate-options, .candidate-options li, .candidate-preview { display: grid; min-width: 0; gap: 8px; }
+.candidate-options { padding: 0; list-style: none; gap: 16px; }
+.candidate-options li { overflow-wrap: anywhere; }
+.candidate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.candidate-actions button, .candidate-actions input, .music-link-actions button { min-height: 48px; min-width: 48px; white-space: normal; }
+.candidate-preview { flex: 1 1 100%; }
+.candidate-preview__video { height: clamp(200px, 32vh, 300px); background: #111; }
+.candidate-preview__video iframe { display: block; width: 100%; height: 100%; border: 0; }
+.candidate-preview__time { font-variant-numeric: tabular-nums; }
+.candidate-preview input { width: 100%; margin: 0; }
+.music-link-actions { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 6px; overflow-wrap: anywhere; }
+.music-link-actions span { flex: 1 1 10rem; min-width: 0; }
+.track-like-targets .music-like-button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+
+.candidate-preview__notice { min-block-size: 2lh; overflow-wrap: anywhere; }

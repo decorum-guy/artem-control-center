@@ -25,10 +25,7 @@ export function OverviewHeart({ trackId, buttonRef, expanded, disabled, open }: 
         {!["liked","not_liked"].includes(states[i]) && <text x={i ? 16.4 : 7.5} y="14" textAnchor="middle"
           fill="currentColor" fontSize="9" fontWeight="700">{states[i] === "checking" ? "…" : states[i] === "unavailable" ? "!" : "?"}</text>}
       </g>)}
-      {views.some(v => v.stale) && <g stroke="currentColor" strokeWidth="1.3">
-        <circle cx="21" cy="20" r="4" fill="var(--cc-surface)"/>
-        <path d="M21 17.7V20l1.6 1" fill="none"/>
-      </g>}
+
     </svg>
   </button>;
 }
