@@ -105,6 +105,23 @@ class LikeCache:
         except (ValueError, TypeError, OSError, OverflowError):
             return None
 
+    def legacy_choice(self, channel, track):
+        # Old keys are one-way hashes. Only an exact observed track/account
+        # can identify a row. Only manual choices used the seven-day interval.
+        key = digest(channel, "match", track_key(track))
+        row = self.memory["youtube"].get(key)
+        if row is None and self.db is not None:
+            row = self.db.execute("SELECT observed,expires,value FROM likes_v1 WHERE provider='youtube' AND key=?",
+                                  (key,)).fetchone()
+        if row and abs(row[1] - row[0] - CHOICE_TTL) < .001:
+            try:
+                single, options = json.loads(row[2])
+                if single and options == []:
+                    return decode_candidate(single)
+            except (TypeError, ValueError):
+                pass
+        return None
+
     def put(self, provider, account, kind, identity, value, ttl, *, observed=None):
         stamp = observed or self.clock()
         when = stamp.timestamp()
@@ -124,3 +141,57 @@ class LikeCache:
                 except sqlite3.Error:
                     self.close()
         return value, stamp.isoformat()
+
+
+class LinkChanged(Exception):
+    """Another deliberate choice won the revision check."""
+
+
+class ManualLinks:
+    """Owner's catalogue choices, separate from the evictable account cache."""
+
+    def __init__(self, cache_path):
+        self.path = cache_path.with_name("music-manual-links.sqlite3") if cache_path else ":memory:"
+        self.connection = None
+
+    def _db(self):
+        if self.connection is None:
+            db = sqlite3.connect(self.path, timeout=0.25)
+            try:
+                db.execute("""CREATE TABLE IF NOT EXISTS manual_links (
+                    source_provider TEXT NOT NULL, source_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                    candidate TEXT, PRIMARY KEY(source_provider,source_id))""")
+            except sqlite3.Error:
+                db.close()
+                raise
+            self.connection = db
+        return self.connection
+
+    def read(self, source_id):
+        row = self._db().execute(
+            "SELECT revision,candidate FROM manual_links WHERE source_provider='yandex' AND source_id=?",
+            (source_id,)).fetchone()
+        if row is None:
+            return 0, None
+        return row[0], decode_candidate(json.loads(row[1])) if row[1] is not None else None
+
+    def change(self, source_id, revision, candidate):
+        if not source_id:
+            raise ValueError("Missing source id")
+        value = encode_candidate(candidate) if candidate else None
+        if value is not None:
+            decode_candidate(value)
+        db = self._db()
+        with db:
+            # Start the write transaction before checking the expected version.
+            db.execute("BEGIN IMMEDIATE")
+            if self.read(source_id)[0] != revision:
+                raise LinkChanged
+            db.execute("INSERT OR REPLACE INTO manual_links VALUES ('yandex',?,?,?)",
+                       (source_id, revision + 1, json.dumps(value, ensure_ascii=False) if value else None))
+        return revision + 1
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None

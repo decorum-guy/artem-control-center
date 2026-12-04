@@ -291,6 +291,7 @@ export function problemTechnicalEvidenceText(problem: DiagnosticsProblem): strin
   if (!evidence) return "";
   const record = {
     problemId: problem.id,
+    lastObservedAt: problem.lastObservedAt,
     correlationCode: problem.correlationCode,
     ...evidence
   };

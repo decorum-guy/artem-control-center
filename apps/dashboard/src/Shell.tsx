@@ -388,7 +388,7 @@ function V2ProductShell({
     ? `${attentionCount} требуют внимания`
     : diagnostics.status === "unavailable" ? "Диагностика недоступна" : "Системы в норме";
 
-  const systemTone = attentionCount ? problemTone(attention[0].state) : !checking && diagnostics.status === "ready" ? "success" : "neutral";
+  const systemTone = attentionCount ? problemTone(attention[0].state) : !checking && (diagnostics.status === "ready" || diagnostics.status === "refreshing") ? "success" : "neutral";
   const shortSystem = checking ? "Проверка" : attentionCount ? `Внимание · ${attentionCount}` : diagnostics.status === "unavailable" ? "Нет данных" : "В норме";
   const dateLabel = now.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" });
   return (

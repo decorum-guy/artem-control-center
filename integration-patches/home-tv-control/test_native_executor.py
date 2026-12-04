@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from queue import Queue
+from subprocess import TimeoutExpired
 from threading import Event, Thread
 from time import monotonic, perf_counter, sleep
 import sys
@@ -294,6 +295,79 @@ class NativeExecutorHttpTests(unittest.TestCase):
         code, result = self.post(action="media-pause", request_id=key)
         self.assertEqual((code, result["outcome"], result["reserved"]), (502, "unconfirmed", False))
         self.assertEqual(self.receipt(key), (200, result))
+        self.assertEqual(self.tv.effects, [])
+
+    def test_short_read_before_admission_recovers_without_extra_dispatch(self):
+        self.tv.playback = 2
+        self.executor.refresh()
+        shell = self.tv.shell
+        for index, action in enumerate(("media-pause", "media-play")):
+            with self.subTest(action=action):
+                attempts = []
+
+                def short_once(command, *, timeout):
+                    if command.startswith("getprop "):
+                        attempts.append(timeout)
+                        if len(attempts) == 1:
+                            return "\n".join((*self.tv.board, "Sessions Stack - have 1 sessions:"))
+                    return shell(command, timeout=timeout)
+
+                key = f"{index + 100:032x}"
+                with patch.object(self.tv, "shell", side_effect=short_once):
+                    code, payload = self.post(action=action, request_id=key)
+                self.assertEqual(code, 200 if action == "media-pause" else 202)
+                self.assertEqual(len(attempts), 2)
+                self.assertLessEqual(attempts[1], EXECUTOR.TARGET_PREFLIGHT)
+                deadline = monotonic() + 2
+                while self.receipt(key)[1]["outcome"] == "running" and monotonic() < deadline:
+                    sleep(0.01)
+                self.assertEqual(self.receipt(key)[1]["outcome"], "confirmed")
+                self.post(action=action, request_id=key)
+                self.assertEqual(self.tv.effects, [] if action == "media-pause" else ["cmd media_session dispatch play"])
+
+    def test_unreadable_admission_has_sanitized_reason_and_no_key(self):
+        self.tv.playback = 2
+        self.executor.refresh()
+        valid = media_stack(session_record("fixture.player", "movie", 1))
+
+        def timeout_error():
+            try:
+                raise TimeoutExpired("private host", 1.2)
+            except TimeoutExpired as cause:
+                raise EXECUTOR.ControlError("private diagnostic detail") from cause
+
+        cases = [
+            ("board-mismatch", lambda: "wrong\nname\nboard\n" + valid, 1),
+            ("board-incomplete", lambda: "one", 2),
+            ("snapshot-incomplete", lambda: "\n".join((*self.tv.board, valid.replace("1 sessions", "2 sessions"))), 2),
+            ("snapshot-incomplete", lambda: "\n".join((*self.tv.board, valid.split("    state=")[0])), 2),
+            ("snapshot-incomplete", lambda: "\n".join((*self.tv.board, valid.replace("state=PlaybackState {state=3, actions=6", "state=PlaybackState {"))), 2),
+            ("snapshot-incomplete", lambda: "\n".join((*self.tv.board, valid.replace("fixture.player/movie (userId=0)", "incomplete", 1))), 2),
+            ("adb-timeout", timeout_error, 2),
+        ]
+        for index, (reason, observation, count) in enumerate(cases):
+            with self.subTest(reason=reason), patch.object(self.tv, "shell", side_effect=lambda *a, **k: observation()) as read:
+                key = f"{index + 200:032x}"
+                code, receipt = self.post(action="media-pause", request_id=key)
+                self.assertEqual((code, receipt["reserved"], receipt["reason"]), (502, False, reason))
+                self.assertEqual(self.receipt(key), (200, receipt))
+                self.assertEqual(read.call_count, count)
+                self.assertNotIn("private", str(receipt))
+                self.assertEqual(self.tv.effects, [])
+        with patch.object(EXECUTOR, "TARGET_PREFLIGHT", 0), patch.object(
+                self.tv, "shell", side_effect=EXECUTOR.ControlError("private detail")) as read:
+            code, receipt = self.post(action="media-pause", request_id="9" * 32)
+        self.assertEqual((code, receipt["reason"], read.call_count), (502, "adb-read-error", 1))
+        self.assertEqual(self.tv.effects, [])
+
+    def test_real_absence_is_not_retried_or_replaced_by_last_paused_state(self):
+        self.tv.playback = 2
+        self.executor.refresh()
+        output = "\n".join((*self.tv.board, "Media button session is null", "Sessions Stack - have 0 sessions:"))
+        with patch.object(self.tv, "shell", return_value=output) as read:
+            code, receipt = self.post(action="media-pause", request_id="0" * 32)
+        self.assertEqual((code, receipt["outcome"], receipt["reserved"]), (409, "no-media", False))
+        self.assertEqual(read.call_count, 1)
         self.assertEqual(self.tv.effects, [])
 
     def test_slow_read_of_existing_playback_target_needs_no_key(self):

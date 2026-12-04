@@ -45,8 +45,8 @@ test("music settings separate the source track, recording choice and YouTube con
   await card.getByRole("button", { name: /Second song/ }).click();
   await expect(card.getByRole("status")).toContainText("Какую запись сохранить");
   await expect(card.getByRole("button", { name: /Second song \(Live\).*3:55/ })).toBeVisible();
-  await card.getByRole("button", { name: /Second song Other artist · 3:22/ }).click();
-  await expect(card.getByRole("status")).toContainText("Лайк подтверждён в YouTube");
+  await card.getByRole("button", { name: /Выбрать эту запись · Second song · Other artist · 3:22/ }).click();
+  await expect(card.getByRole("status")).toContainText("Лайк поставлен в YouTube");
   await expect(card.getByRole("status")).not.toContainText("Песня появилась в понравившейся музыке");
 });
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useInteractionLock } from "../../InteractionLock";
+import { MusicCandidates } from "../music/MusicCandidates";
 import { YouTubeConnectionSettings } from "./YouTubeConnectionSettings";
 
 import { musicSaveEndpoint as endpoint, musicSaveResultText, type MusicProjection } from "../music/musicSaveApi";
@@ -16,6 +17,8 @@ const connectionLabels: Record<string, string> = {
 
 export function MusicSaveSettings() {
   const [state, setState] = useState<MusicProjection>();
+  const [pinned, setPinned] = useState<MusicProjection["operation"]>(null);
+  const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const { guardMutation } = useInteractionLock();
@@ -59,10 +62,11 @@ export function MusicSaveSettings() {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Panel-Intent": "music-save" },
         body: option ? JSON.stringify({
-          operationId: state?.operation?.id, stage: state?.operation?.status, choiceId: option
+          operationId: result?.id, stage: result?.status, choiceId: option
         }) : undefined
       });
       if (!response.ok) throw new Error("Music request was declined");
+      setPinned(null);
       setState(await response.json() as MusicProjection);
     } catch {
       setError("Действие недоступно или время выбора истекло.");
@@ -72,8 +76,8 @@ export function MusicSaveSettings() {
   }
 
   if (!state) return <YouTubeConnectionSettings />;
-  const result = state.operation;
-  return <details className="station-retention-settings" data-testid="music-save-settings" ref={details}>
+  const result = pinned ?? state.operation;
+  return <details className="station-retention-settings" data-testid="music-save-settings" ref={details} onToggle={e => { setOpen(e.currentTarget.open); if (!e.currentTarget.open) setPinned(null); }}>
     <summary>YouTube Music</summary>
     <YouTubeConnectionSettings />
     <p>{connectionLabels[state.connection]}{state.channel && ` · ${state.channel}`}</p>
@@ -84,15 +88,8 @@ export function MusicSaveSettings() {
       </button>}
     {result && <>
       <p role="status">{result.title && `${result.title} · `}{musicSaveResultText(result)}</p>
-      {result.options.length > 0 && <ul className="music-save-options">
-        {result.options.map((option) => <li key={option.id}>
-          <button className="planning-secondary-button" type="button" disabled={pending || !state.canChoose}
-            onClick={() => void act("choose", option.id)}>
-            <strong>{option.title}</strong>
-            <span>{[option.artist, option.album, option.duration ? `${Math.floor(option.duration / 60)}:${String(option.duration % 60).padStart(2, "0")}` : null].filter(Boolean).join(" · ")}</span>
-          </button>
-        </li>)}
-      </ul>}
+      {open && result.options.length > 0 && <MusicCandidates key={result.id + result.status} operation={result}
+        onPreview={() => setPinned(result)} disabled={pending || (state.operation?.id === result.id && !state.canChoose)} choose={id => void act("choose", id)} />}
       {state.busyEvents > 0 && <p>Пока панель сохраняла песню или ждала выбора, были пропущены повторные команды.</p>}
     </>}
     {error && <p role="alert">{error}</p>}

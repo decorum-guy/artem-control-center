@@ -140,11 +140,9 @@ test.describe("owner diagnostics surface", () => {
       "Доставка планирования не подтверждена",
       "Планирование работает с ограничениями"
     ]);
-    await expect(rows.locator(".system-problem-row__meta > span:last-child")).toHaveText([
-      `Наблюдалось ${sameRefresh}`,
-      `Наблюдалось ${sameRefresh}`,
-      `Наблюдалось ${sameRefresh}`
-    ]);
+    await expect(rows.filter({ hasText: "Наблюдалось" })).toHaveCount(0);
+    await rows.first().getByRole("button", { name: "Показать сырую ошибку" }).click();
+    await expect(page.getByLabel("Санитизированная техническая запись")).toHaveValue(new RegExp("lastObservedAt: 2026-09-25T21:24:59"));
   });
 
   test("diagnostics endpoint exposes a bounded sanitized contract", async ({ request }) => {

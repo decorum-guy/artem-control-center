@@ -482,7 +482,8 @@ test.describe("Issue #112 Slice B1 physical polish", () => {
     await expect(page.getByText("AUGUST_ONLY_EVENT_159A4")).toBeVisible();
   });
 
-  test("same-query background refresh is silent before dwell, non-reflowing after dwell, and keeps last good data on error", async ({ page }, testInfo) => {
+  test("same-query background reads keep the calendar quiet and interactive until a persistent error", async ({ page }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
     const state = { revision: 1, status: "current" };
     await installSse(page);
     await installPlanningSnapshot(page, () => state);
@@ -508,6 +509,7 @@ test.describe("Issue #112 Slice B1 physical polish", () => {
     });
     await page.goto("/calendar");
     await expect(page.getByTestId("planning-calendar-event-row")).toHaveCount(3);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const baseline = await calendarGeometry(page);
 
     async function beginBackgroundRefresh(nextRevision: number): Promise<void> {
@@ -542,9 +544,11 @@ test.describe("Issue #112 Slice B1 physical polish", () => {
 
     await beginBackgroundRefresh(4);
     await page.clock.fastForward(2_100);
-    await expect(page.getByTestId("planning-calendar-refresh-notice")).toContainText("Календарь обновляется");
+    await expect(page.getByTestId("planning-calendar-refresh-notice")).toHaveCount(0);
+    await expect(page.getByTestId("planning-calendar-refresh")).toBeEnabled();
+    await expect(page.getByTestId("planning-calendar-refresh")).toHaveAttribute("aria-busy", "false");
     expectStableGeometry(baseline, await calendarGeometry(page));
-    await capture(page, testInfo, "calendar-long-background-refresh-notice.png");
+    await capture(page, testInfo, "calendar-long-background-read.png");
     await finishBackgroundRefresh();
 
     failRefresh = true;

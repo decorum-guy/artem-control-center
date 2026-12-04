@@ -5,6 +5,7 @@ import { Sheet } from "../../Sheet";
 import { musicSaveEndpoint, musicSaveResultText, providerLikeResult, submitMusicSave, type MusicProjection } from "./musicSaveApi";
 import { presentLike, useCurrentLikes, type ProviderLike } from "./currentLikes";
 import "./musicPage.css";
+import { MusicCandidates } from "./MusicCandidates";
 import type { Provider } from "./musicLibraryStore";
 
 const labels = { yandex: "Яндекс Музыка", youtube: "YouTube" };
@@ -27,7 +28,7 @@ function CurrentLikeButton({ provider, value, failed, current, disabled, pending
   return <button type="button" className="music-like-button" data-provider={provider} data-like-state={state}
     aria-label={provider === "yandex" ? "Лайк в Яндекс Музыке" : "Лайк в YouTube"}
     aria-describedby={id} aria-pressed={known ? state === "liked" : "mixed"}
-    aria-busy={pending || view.status === "checking"} title={`${labels[provider]} · ${description}. Нажатие ставит лайк.`}
+    aria-busy={pending} title={`${labels[provider]} · ${description}. Нажатие ставит лайк.`}
     disabled={disabled} onClick={onClick}>
     <span className="music-like-button__symbol" aria-hidden="true">
       <svg viewBox="0 0 24 24" width="20" height="20" fill={state === "liked" ? "currentColor" : "none"}
@@ -38,9 +39,6 @@ function CurrentLikeButton({ provider, value, failed, current, disabled, pending
     </span>
     <span>{provider === "yandex" ? (expanded ? "Яндекс Музыка" : "Яндекс") : "YouTube"}</span>
     <span id={id} className={expanded ? "track-like-row__state" : "music-like-button__description"}>{description}</span>
-    {expanded && value?.checkedAt && <time className="track-like-row__state" dateTime={value.checkedAt}>
-      Проверено в {new Date(value.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}
-    </time>}
     {expanded && state !== "liked" && <span className="track-like-row__action">Поставить лайк</span>}
   </button>;
 }
@@ -58,8 +56,10 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
   const [musicSave, setMusicSave] = useState<MusicProjection>();
   const [actionPending, setActionPending] = useState(false);
   const [message, setMessage] = useState("");
-  const [choiceOpen, setChoiceOpen] = useState(false);
+  const [comparison, setComparison] = useState<MusicProjection["operation"]>(null);
+  const openWhenReady = useRef<string | null>(null);
   const actionGate = useRef(false);
+  const writeEpoch = useRef(0);
   const operation = musicSave?.operation;
   const result = operation && (operation.id === lastManual
     || (operation.origin === "voice" && ((trackId !== null && operation.trackId === trackId)
@@ -70,11 +70,14 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
   const canWriteTrack = Boolean(trackId && (playback?.status === "playing" ||
     (playback?.status === "paused" && !likes.unavailable && likes.data?.trackId === trackId)));
   const choosing = result?.status === "choose_source" || result?.status === "choose_version";
-  const likeSummary = playback?.status === "paused" && !canWriteTrack ? "Ждём подтверждения текущей песни от Станции." : !trackId ? liveLikeSummary(playback?.status ?? "")
-    : (["yandex", "youtube"] as const).map(provider => {
-      const { description } = presentLike(likes.data?.[provider], likes.unavailable);
-      return `${provider === "yandex" ? "Яндекс" : "YouTube"}: ${description.toLocaleLowerCase("ru")}`;
-    }).join(" · ");
+  const likeSummary = playback?.status === "paused" && !canWriteTrack ? "Ждём подтверждения текущей песни от Станции."
+    : !trackId ? liveLikeSummary(playback?.status ?? "") : "";
+  useEffect(() => {
+    if (operation && openWhenReady.current === operation.id && operation.status !== "working") {
+      openWhenReady.current = null;
+      setComparison(operation.status.startsWith("choose_") ? operation : null);
+    }
+  }, [operation]);
   const resultText = result ? `${result.trackId && result.trackId !== trackId && result.title ? `${result.title} · ` : ""}${musicSaveResultText(result)}` : "";
 
   useEffect(() => {
@@ -86,11 +89,12 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
     const controller = new AbortController();
     let timer: number | undefined;
     async function poll() {
+      const captured = writeEpoch.current;
       try {
         const response = await fetch(musicSaveEndpoint, { cache: "no-store", signal: controller.signal });
         if (response.ok && !actionGate.current) {
           const data = await response.json() as MusicProjection | null;
-          if (!controller.signal.aborted && !actionGate.current) setMusicSave(data ?? undefined);
+          if (!controller.signal.aborted && !actionGate.current && captured === writeEpoch.current) setMusicSave(data ?? undefined);
         }
       } catch {
         // Keep the latest operation during transient polling errors.
@@ -101,19 +105,32 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
     void poll();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, []);
-  async function like(provider: Provider, choiceId?: string) {
+  async function like(provider: Provider, choiceId?: string, linkAction?: "link/options" | "link/reset") {
     if (actionGate.current || (!choiceId && (!trackId || !canWriteTrack)) || !guardMutation()) return;
+    if (!choiceId && playback?.status === "paused" && likes.readUnavailable) {
+      setMessage("Не удалось проверить текущую песню. Повторите после восстановления связи.");
+      likes.refresh();
+      return;
+    }
     actionGate.current = true;
+    writeEpoch.current++;
     setActionPending(true);
     setMessage("");
     try {
       if (provider === "youtube") {
-        const projection = choiceId && result ? await submitMusicSave("choose", {
-          operationId: result.id, stage: result.status, choiceId
+        const projection = choiceId && comparison ? await submitMusicSave("choose", {
+          operationId: comparison.id, stage: comparison.status, choiceId
+        }) : linkAction ? await submitMusicSave(linkAction, {
+          trackId, revision: likes.data?.linkRevision, generation: likes.data?.generation
         }) : await submitMusicSave("start", { trackId });
-        lastManual = projection.operation?.id;
+        const next = projection.operation;
+        lastManual = next?.id;
         setMusicSave(projection);
-        if (!projection.operation?.status.startsWith("choose_")) setChoiceOpen(false);
+        if (linkAction === "link/reset") setMessage("Выбор сброшен.");
+        else if (choiceId || linkAction) {
+          setComparison(next?.status.startsWith("choose_") ? next : null);
+          openWhenReady.current = next?.status === "working" ? next.id : null;
+        }
       } else {
         const response = await fetch("/api/v1/music/yandex/like-current", {
           method: "POST",
@@ -127,7 +144,9 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
       }
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
-      setMessage(code === "track_changed" ? "Трек сменился или его состояние устарело."
+      setMessage(code === "link_changed" ? "Выбор уже изменился. Откройте список заново."
+        : code === "link_unavailable" ? "Не удалось сохранить выбор."
+        : code === "track_changed" ? "Трек сменился или его состояние устарело."
         : code === "music_busy" || code === "busy" ? "Дождитесь результата предыдущего действия."
         : code === "auth_required" || code === "not_configured" ? providerLikeResult(provider, "auth_required")
         : code === "source_unavailable" ? providerLikeResult(provider, "unavailable")
@@ -150,25 +169,32 @@ export function TrackLikeControls({ playback, trackId, yandexAllowed, children, 
       <CurrentLikeButton provider="youtube" value={likes.data?.youtube} failed={likes.failed || likes.unavailable}
         current={Boolean(trackId)} expanded={dialog} pending={actionPending || operation?.status === "working"}
         disabled={locked || actionPending || !canWriteTrack || !musicSave?.canStart ||
-          operation?.status === "working" || Boolean(operation?.status.startsWith("choose_"))}
+          operation?.status === "working"}
         onClick={() => void like("youtube")} />
     </div>
+    {!choosing && !likes.data?.link && likes.data?.linkRevision === 0 && likes.data.youtube.state === "ambiguous" &&
+      <button className="music-load" disabled={locked || actionPending || !musicSave?.canStart || !canWriteTrack}
+        onClick={() => void like("youtube", undefined, "link/options")}>Выбрать трек</button>}
+    {likes.data?.link && <div className="music-link-actions">
+      <span>YouTube · {likes.data.link.title} · {likes.data.link.artist}</span>
+      <button className="music-load" disabled={locked || actionPending || !musicSave?.canStart || !canWriteTrack}
+        onClick={() => void like("youtube", undefined, "link/options")}>Изменить выбор</button>
+      <button className="music-load" disabled={locked || actionPending || !musicSave?.canStart || !canWriteTrack}
+        onClick={() => void like("youtube", undefined, "link/reset")}>Сбросить выбор</button>
+    </div>}
     <div className={dialog ? "track-like-feedback" : "music-mini__feedback"}>
       <p role="status" aria-live="polite" title={message || transportMessage || resultText || likeSummary}>
         {message || transportMessage || resultText || likeSummary}
       </p>
-      {choosing && <button type="button" className="music-load" onClick={() => setChoiceOpen(true)}>Выбрать запись</button>}
+      {choosing && <button type="button" className="music-load" onClick={() => setComparison(result)}>Выбрать запись</button>}
     </div>
-    {choiceOpen && choosing && result && <Sheet title={result.status === "choose_source" ? "Какая песня играла?" : "Выберите запись"}
-      description={result.title ?? undefined} onClose={() => setChoiceOpen(false)} testId="music-save-choice">
-      <ul className="music-save-options">
-        {result.options.map(option => <li key={option.id}>
-          <button type="button" className="music-load" disabled={locked || actionPending || !musicSave?.canChoose}
-            onClick={() => void like("youtube", option.id)}>
-            {[option.title, option.artist, option.album, option.duration ? duration(option.duration) : null].filter(Boolean).join(" · ")}
-          </button>
-        </li>)}
-      </ul>
+    {comparison && <Sheet title={comparison.status === "choose_source" ? "Какая песня играла?" : "Выберите запись"}
+      description={comparison.title ?? undefined} onClose={() => setComparison(null)} testId="music-save-choice">
+      {comparison.status === "choose_version" && comparison.options.length === 1 && <p>Подтвердите эту запись.</p>}
+      <MusicCandidates key={comparison.id + comparison.status} operation={comparison}
+        disabled={locked || actionPending || (operation?.id === comparison.id && !musicSave?.canChoose)}
+        choose={id => void like("youtube", id)} />
+      {message && <p role="alert">{message}</p>}
     </Sheet>}
   </>;
 }
@@ -177,8 +203,4 @@ function liveLikeSummary(status: string) {
   return status === "playing" || status === "paused"
     ? "Лайки доступны при свежих данных о треке."
     : "Лайки Яндекса и YouTube появятся, когда Станция сообщит текущий трек.";
-}
-
-function duration(value: number | null) {
-  return value ? `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}` : "";
 }

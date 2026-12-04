@@ -35,6 +35,8 @@ test("Todoist opens all active tasks on entry and restores that view on return",
     if (request.method() === "GET" && url.pathname === "/api/v1/todoist/tasks") reads.push(url.searchParams.get("view")!);
   });
   await fixtures(page);
+  await expect(page.locator(".todoist-freshness")).toContainText("Подключён");
+  await expect(page.locator(".todoist-freshness")).not.toContainText("Обновлено");
   const period = page.getByLabel("Период задач");
   await expect(period.getByRole("button", { name: "Все", exact: true })).toHaveAttribute("aria-pressed", "true");
   await period.getByRole("button", { name: "Сегодня" }).click();
