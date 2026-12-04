@@ -243,8 +243,10 @@ export function AliceRemindersSection() {
   const readEpoch = useRef(0);
   const status = list?.status ?? "loading";
   const confirmed = Boolean(list?.observedAt);
-  const syncProblem = readFailed ? "connection" : status === "stale" || status === "partial" ? status : null;
-  // One failed poll blocks writes. Warn on the next failed read of the same list.
+  // Keep the last known source problem across failed transport reads.
+  const sourceProblem = status === "stale" || status === "partial" ? status : null;
+  const syncProblem = sourceProblem ?? (readFailed ? "connection" : null);
+  // A single transport failure still blocks writes while a healthy list stays quiet.
   const isolatedFailure = syncProblem === "connection" && failedReads === 1;
   const delayedProblem = useOwnerWarningDwell(confirmed && !isolatedFailure ? syncProblem : null);
   const visibleProblem = confirmed ? delayedProblem : syncProblem;

@@ -122,7 +122,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
       dueAt: "2026-11-25T03:00:00Z", timezone: "Europe/Moscow", repeats: false
     };
     let items: typeof sample[] = [];
-    let outcome: "fresh" | "stale" | "http" = "fresh";
+    let outcome: "fresh" | "stale" | "partial" | "http" = "fresh";
     let reads = 0;
     await page.route("**/api/v1/station/reminders", (route) => {
       reads++;
@@ -181,22 +181,41 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
     await field.fill("18:42");
     await field.focus();
     const initialRow = await position(row);
-    outcome = "stale";
-    await page.clock.fastForward(10_100);
-    await expect(section).toHaveAttribute("data-status", "stale");
-    await page.clock.fastForward(3_600);
-    await expect(status).toHaveText("Нет свежих данных");
-    await expect(field).toBeFocused();
-    await expect(field).toHaveValue("18:42");
-    await expect(editor.getByRole("button", { name: "Сохранить" })).toBeDisabled();
-    expect(await position(row)).toBe(initialRow);
+    for (const [degraded, warning] of [
+      ["stale", "Нет свежих данных"],
+      ["partial", "Яндекс вернул неполный список"]
+    ] as const) {
+      outcome = degraded;
+      await page.clock.fastForward(10_100);
+      await expect(section).toHaveAttribute("data-status", degraded);
+      await page.clock.fastForward(3_600);
+      await expect(status).toHaveText(warning);
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue("18:42");
+      await expect(editor.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+      expect(await position(row)).toBe(initialRow);
 
-    outcome = "fresh";
-    await page.clock.fastForward(10_100);
-    await expect(section).toHaveAttribute("data-status", "fresh");
-    await expect(field).toBeFocused();
-    await expect(field).toHaveValue("18:42");
-    expect(await position(row)).toBe(initialRow);
+      outcome = "http";
+      await page.clock.fastForward(10_100);
+      await expect(section).toHaveAttribute("data-status", "transport_error");
+      await page.clock.fastForward(1_900);
+      await expect(status).toHaveText(warning);
+      await expect(editor.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+
+      outcome = degraded;
+      await page.clock.fastForward(10_100);
+      await expect(section).toHaveAttribute("data-status", degraded);
+      await expect(status).toHaveText(warning);
+
+      outcome = "fresh";
+      await page.clock.fastForward(10_100);
+      await expect(section).toHaveAttribute("data-status", "fresh");
+      await page.clock.fastForward(1_900);
+      await expect(status).toBeEmpty();
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue("18:42");
+      expect(await position(row)).toBe(initialRow);
+    }
   });
 }
 
