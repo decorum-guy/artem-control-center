@@ -36,21 +36,21 @@ export const resultLabels: Record<string, string> = {
   no_track: "На Мини 2 нет подтверждённого играющего трека.",
   already_in_music: "Уже есть в понравившейся музыке.",
   in_music: "Песня появилась в понравившейся музыке.",
-  youtube_like: "Лайк подтверждён в YouTube. Появление в понравившейся музыке пока не подтверждено.",
+  youtube_like: "Лайк поставлен в YouTube. Добавление в понравившуюся музыку ещё не проверено.",
   unconfirmed: "Результат записи не подтверждён.",
   auth_required: "Подключи нужный канал Google.",
   unavailable: "Не удалось связаться с Music.",
   blocked: "Сохранение недоступно в текущем профиле.",
-  liked_all: "Лайк подтверждён в Яндексе и YouTube.",
-  partial: "Лайк подтверждён не во всех сервисах.",
-  liked_yandex: "В Яндексе лайк подтверждён.",
+  liked_all: "Лайк поставлен в Яндексе и YouTube.",
+  partial: "Лайк поставлен только в одном сервисе.",
+  liked_yandex: "В Яндексе лайк поставлен.",
   already_liked_yandex: "В Яндексе лайк уже был поставлен.",
   failed: "Результат лайка не подтверждён."
 };
 
 export function providerLikeResult(provider: "yandex" | "youtube", status: string): string {
   const place = provider === "yandex" ? "В Яндексе" : "В YouTube";
-  if (["liked", "in_music", "youtube_like"].includes(status)) return `${place} лайк подтверждён.`;
+  if (["liked", "in_music", "youtube_like"].includes(status)) return `${place} лайк поставлен.`;
   if (["already_liked", "already_in_music"].includes(status)) return `${place} лайк уже был поставлен.`;
   if (status === "no_match") return `${place} не найдена подходящая запись.`;
   if (status === "auth_required" || status === "not_configured") return `${place} нужно подключить аккаунт.`;

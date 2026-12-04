@@ -96,7 +96,7 @@ test("independent known likes refresh after a voice result, with honest error an
   fixture.operation = { id: "synthetic-voice-one", trackId: "123", origin: "voice", destinations: ["yandex", "youtube"],
     status: "liked_all", title: fixture.title, options: [], providerResults: { yandex: "already_liked", youtube: "in_music" } };
   await expect(heart(page, "youtube")).toHaveAttribute("aria-pressed", "true", { timeout: 7000 });
-  await expect(player(page).getByRole("status")).toContainText("В Яндексе лайк уже был поставлен. В YouTube лайк подтверждён.");
+  await expect(player(page).getByRole("status")).toContainText("В Яндексе лайк уже был поставлен. В YouTube лайк поставлен.");
   expect(fixture.likeRequests).toEqual([]);
 
   fixture.likes.yandex = { ...fixture.likes.yandex, state: "checking", lastKnown: "liked" };
@@ -138,7 +138,7 @@ test("manual no-match and partial voice result are explicit without shifting the
 
   fixture.operation = { id: "synthetic-voice-partial", trackId: "123", origin: "voice", title: fixture.title,
     destinations: ["yandex", "youtube"], status: "partial", options: [], providerResults: { yandex: "liked", youtube: "no_match" } };
-  await expect(player(page).getByRole("status")).toHaveText("В Яндексе лайк подтверждён. В YouTube не найдена подходящая запись.", { timeout: 7000 });
+  await expect(player(page).getByRole("status")).toHaveText("В Яндексе лайк поставлен. В YouTube не найдена подходящая запись.", { timeout: 7000 });
   expect((await libraries.boundingBox())!.y).toBeCloseTo(before!.y, 1);
   expect(fixture.unexpectedWrites).toEqual([]);
 });
@@ -156,7 +156,7 @@ test("a voice source and recording choice preserve the pinned operation", async 
   await expect(sheet).toContainText("Выберите запись");
   await sheet.getByRole("button", { name: /Тестовая запись YouTube/ }).click();
   await expect(sheet).toHaveCount(0);
-  await expect(player(page).getByRole("status")).toHaveText("В Яндексе лайк подтверждён. В YouTube лайк подтверждён.");
+  await expect(player(page).getByRole("status")).toHaveText("В Яндексе лайк поставлен. В YouTube лайк поставлен.");
   expect(fixture.chooseRequests).toEqual([
     { operationId: "synthetic-voice-choice", stage: "choose_source", choiceId: "source-one" },
     { operationId: "synthetic-voice-choice", stage: "choose_version", choiceId: "recording-one" }
