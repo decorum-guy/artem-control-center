@@ -1,6 +1,12 @@
 # Roadmap
 
-## Текущий этап: локальное развёртывание MCP и приёмка · 04.12.2026
+## Установлено · Smart Home MCP и Samsung · 04.12.2026
+
+- [#419](https://github.com/decorum-guy/artem-control-center/pull/419) и отдельный TV Executor #417 установлены. Живую и очную приёмку ведём по [протоколу выпуска](acceptance/LOCAL_SMART_HOME_AND_SAMSUNG_2026_12_04.md).
+- Отдельный Smart Home MCP развёрнут по [AliceTG_Bot #47](https://github.com/decorum-guy/AliceTG_Bot/pull/47). HTTPS и read-only данные HA подтверждены. Подключение ZIP в аккаунте ChatGPT выполняет владелец.
+- Открытые пункты описаны в протоколе. #405 ждёт внешних данных, #412 — завершения исходного наблюдения в 22:50 МСК.
+
+## Поручение к выпуску: локальное развёртывание MCP и приёмка · 04.12.2026
 
 Основное поручение: [LOCAL_PLUGIN_DEPLOY_PANEL_ACCEPTANCE_2026_12_04.md](prompts/LOCAL_PLUGIN_DEPLOY_PANEL_ACCEPTANCE_2026_12_04.md).
 
