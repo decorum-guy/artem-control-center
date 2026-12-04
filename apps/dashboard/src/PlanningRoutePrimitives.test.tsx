@@ -35,7 +35,7 @@ describe("Planning route health read transitions", () => {
       hasConfirmedContent: true,
       refreshing: true
     });
-    expect(markup).toContain("Обновляем…");
+    expect(markup).toBe("");
     expect(markup).not.toContain("Данные недоступны");
     expect(markup).not.toContain("Есть проблемы");
   });

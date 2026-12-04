@@ -51,7 +51,6 @@ export function PlanningRouteFrame({
   loading = false,
   hasConfirmedContent = false,
   refreshing = false,
-  suppressRefreshWithConfirmedContent = false,
   preview,
   onRetry,
   controls,
@@ -69,8 +68,6 @@ export function PlanningRouteFrame({
   loading?: boolean;
   hasConfirmedContent?: boolean;
   refreshing?: boolean;
-  /** Calendar uses a delayed fixed overlay; other Planning routes retain their established in-flow cue. */
-  suppressRefreshWithConfirmedContent?: boolean;
   preview?: boolean;
   onRetry: () => void;
   controls: ReactNode;
@@ -103,7 +100,6 @@ export function PlanningRouteFrame({
         loading={loading}
         hasConfirmedContent={hasConfirmedContent}
         refreshing={refreshing}
-        suppressRefreshWithConfirmedContent={suppressRefreshWithConfirmedContent}
         preview={preview}
         onRetry={onRetry}
       />
@@ -161,7 +157,6 @@ export function PlanningRouteHealth({
   loading = false,
   hasConfirmedContent = false,
   refreshing = false,
-  suppressRefreshWithConfirmedContent = false,
   preview,
   onRetry
 }: {
@@ -171,7 +166,6 @@ export function PlanningRouteHealth({
   loading?: boolean;
   hasConfirmedContent?: boolean;
   refreshing?: boolean;
-  suppressRefreshWithConfirmedContent?: boolean;
   preview?: boolean;
   onRetry?: () => void;
 }) {
@@ -194,7 +188,7 @@ export function PlanningRouteHealth({
       ? "Не удалось обновить данные"
       : visibleError
         ? "Данные недоступны"
-        : refreshing && (!hasConfirmedContent || !suppressRefreshWithConfirmedContent)
+        : refreshing && !hasConfirmedContent
           ? "Обновляем…"
           : state === "degraded"
             ? "Есть проблемы"
@@ -224,7 +218,7 @@ export function PlanningRouteHealth({
           <p>Показаны последние доступные данные. Повторите попытку.</p>
         ) : visibleError ? (
           <p>Повторите попытку.</p>
-        ) : refreshing && (!hasConfirmedContent || !suppressRefreshWithConfirmedContent) ? (
+        ) : refreshing && !hasConfirmedContent ? (
           <p>Показаны последние доступные данные, пока выполняется обновление.</p>
         ) : state === "degraded" ? (
           <p>Некоторые данные могут быть недоступны. Проверьте состояние ниже.</p>

@@ -232,7 +232,8 @@ function expiration(item: Reminder): number {
 
 export function AliceRemindersSection() {
   const [list, setList] = useState<StationReminderList>();
-  const [readFailed, setReadFailed] = useState(false);
+  const [failedReads, setFailedReads] = useState(0);
+  const readFailed = failedReads > 0;
   const [editor, setEditor] = useState<Reminder | "new" | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Reminder | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -243,7 +244,9 @@ export function AliceRemindersSection() {
   const status = list?.status ?? "loading";
   const confirmed = Boolean(list?.observedAt);
   const syncProblem = readFailed ? "connection" : status === "stale" || status === "partial" ? status : null;
-  const delayedProblem = useOwnerWarningDwell(confirmed ? syncProblem : null);
+  // One failed poll blocks writes. Warn on the next failed read of the same list.
+  const isolatedFailure = syncProblem === "connection" && failedReads === 1;
+  const delayedProblem = useOwnerWarningDwell(confirmed && !isolatedFailure ? syncProblem : null);
   const visibleProblem = confirmed ? delayedProblem : syncProblem;
   const label = visibleProblem
     ? visibleProblem === "connection" && !confirmed ? "Не удалось связаться с панелью" : syncText[visibleProblem]
@@ -297,11 +300,11 @@ export function AliceRemindersSection() {
             setEditor(null);
             setDeleteTarget(null);
           }
-          setReadFailed(false);
+          setFailedReads(0);
         }
       } catch {
         if (!controller.signal.aborted && epoch === readEpoch.current) {
-          setReadFailed(true);
+          setFailedReads(count => Math.min(2, count + 1));
         }
       } finally {
         inFlight = false;
@@ -338,7 +341,7 @@ export function AliceRemindersSection() {
         throw new Error(writeErrors[detail] ?? "Алиса не приняла изменение. Сверьтесь со списком.");
       }
       setList(result as StationReminderList);
-      setReadFailed(false);
+      setFailedReads(0);
       showNotice({
         id: "station-reminders-saved",
         severity: "success",
@@ -369,12 +372,12 @@ export function AliceRemindersSection() {
         </div>
         <div className="planning-route-note planning-alice-reminders-sync">
           <span role="status" aria-atomic="true">{label}</span>
-          {list?.observedAt && (
+          {visibleProblem && list?.observedAt && (
             <span>Проверено <time dateTime={list.observedAt}>{dateTime.format(new Date(list.observedAt))}</time></span>
           )}
         </div>
         {showEmpty && <p data-testid="alice-reminders-empty">
-          {writable ? "Активных напоминаний Алисы нет." : "В последнем списке напоминаний не было."}
+          {!visibleProblem && confirmed ? "Активных напоминаний Алисы нет." : "В последнем списке напоминаний не было."}
         </p>}
         {activeItems.length > 0 && (
           <ul className="planning-route-list">

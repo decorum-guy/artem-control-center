@@ -397,7 +397,7 @@ test.describe("Issue #113 planning stale-while-revalidate", () => {
     await expect.poll(() => tasks.backgroundReads).toBe(1);
     await expect(page.getByText("Старая задача 1")).toBeVisible();
     await expect(page.getByTestId("planning-route-loading")).toHaveCount(0);
-    await expect(page.getByTestId("planning-route-health")).toContainText("Обновляем…");
+    await expect(page.getByTestId("planning-route-health")).toHaveCount(0);
     tasks.release.resolve();
     await expect(page.getByText("Новая задача 1")).toBeVisible();
     await expect(page.getByText("Старая задача 1")).toHaveCount(0);

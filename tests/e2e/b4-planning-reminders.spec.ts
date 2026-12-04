@@ -123,10 +123,13 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
     };
     let items: typeof sample[] = [];
     let outcome: "fresh" | "stale" | "http" = "fresh";
-    await page.route("**/api/v1/station/reminders", (route) =>
-      outcome === "http" ? route.fulfill({ status: 503 }) : route.fulfill({
+    let reads = 0;
+    await page.route("**/api/v1/station/reminders", (route) => {
+      reads++;
+      return outcome === "http" ? route.fulfill({ status: 503 }) : route.fulfill({
         json: { status: outcome, observedAt, items, canCreate: outcome === "fresh", canReschedule: outcome === "fresh" }
-      }));
+      });
+    });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize(viewport);
     await page.clock.install({ time: new Date("2026-11-24T02:30:00Z") });
@@ -138,6 +141,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
     const add = section.getByRole("button", { name: "Добавить" });
     await expect(empty).toHaveText("Активных напоминаний Алисы нет.");
     const position = async (target: typeof empty) => target.evaluate((el) => el.getBoundingClientRect().top);
+    await expect(section).not.toContainText("Проверено");
     const initialEmpty = await position(empty);
     await add.focus();
 
@@ -147,6 +151,11 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
     await expect(add).toBeFocused();
     await expect(add).toBeDisabled();
     await expect(status).toBeEmpty();
+    await expect(empty).toHaveText("Активных напоминаний Алисы нет.");
+    await page.clock.fastForward(3_600);
+    await expect(status).toBeEmpty();
+    await page.clock.fastForward(10_100);
+    await expect.poll(() => reads).toBeGreaterThanOrEqual(3);
     await page.clock.fastForward(3_600);
     await expect(status).toHaveText("Не удалось обновить список");
     await expect(empty).toHaveText("В последнем списке напоминаний не было.");

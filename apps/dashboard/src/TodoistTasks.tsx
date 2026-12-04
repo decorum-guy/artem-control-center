@@ -102,7 +102,7 @@ export function TodoistTasksPage({ status }: { status: TodoistStatus }) {
       <SelectField aria-label="Проект" value={project} disabled={busy} onValueChange={(nextValue) => setProject(nextValue)}><option value="">Все проекты</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</SelectField>
       <button className="planning-secondary-button" disabled={loading || busy} onClick={() => { void load(); loadProjects(); }}>Обновить</button>
     </div>
-    <p className="todoist-freshness" role="status">Todoist · {loading ? "Обновляем…" : error ? page ? "Сохранённые данные · Нет связи" : "Недоступен" : stale ? "Данные устарели · Обновите список" : "Подключён"}{page && ` · Обновлено ${new Date(page.lastSyncedAt).toLocaleTimeString("ru-RU")}`}{!canWrite && " · Только чтение"}</p>
+    <p className="todoist-freshness" role="status">Todoist · {loading ? "Обновляем…" : error ? page ? "Сохранённые данные · Нет связи" : "Недоступен" : stale ? "Данные устарели · Обновите список" : "Подключён"}{page && (stale || error) && ` · Обновлено ${new Date(page.lastSyncedAt).toLocaleTimeString("ru-RU")}`}{!canWrite && " · Только чтение"}</p>
     {error && <p role="alert">{error}</p>}
     {projectError && <p role="alert">Проекты: {projectError}</p>}
     {message && <p role="status">{message}</p>}
