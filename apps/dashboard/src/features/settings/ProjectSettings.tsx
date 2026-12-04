@@ -144,6 +144,7 @@ export function ProjectSettingsSheet({
   const { confirmAction } = useActionConfirmation();
   const [editor, setEditor] = useState<ProjectEditorState | null>(null);
   const [fieldErrors, setFieldErrors] = useState<ProjectDraftErrors>({});
+  const [manualRefresh, setManualRefresh] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [connectionTest, setConnectionTest] = useState<ProjectConnectionTestResponse | null>(null);
   const [accessPending, setAccessPending] = useState(false);
@@ -369,10 +370,15 @@ export function ProjectSettingsSheet({
   }
 
   async function refreshProjects() {
-    if (mutationPending || loading) return;
-    const next = await refresh();
-    if (!next) setNotice("Не удалось подтвердить текущее состояние проектов.");
-    else setNotice(null);
+    if (mutationPending || manualRefresh) return;
+    setManualRefresh(true);
+    try {
+      const next = await refresh();
+      if (!next) setNotice("Не удалось подтвердить текущее состояние проектов.");
+      else setNotice(null);
+    } finally {
+      setManualRefresh(false);
+    }
   }
 
   async function requestWriteAccess() {
@@ -427,7 +433,6 @@ export function ProjectSettingsSheet({
     >
       <div className="settings-v2-sheet-content project-settings" data-testid="project-settings" aria-busy={mutationPending}>
         {loading && !registry && <p className="settings-notice" role="status">Загружаем список проектов…</p>}
-        {loading && registry && <p className="settings-notice" role="status">Обновляем подтверждённый список проектов…</p>}
         {error && !registry && <p className="settings-notice" role="status">Не удалось загрузить настройки проектов.</p>}
         {error && registry && <p className="settings-notice" role="status">Не удалось подтвердить текущее состояние проектов.</p>}
         {error && !registry && (
@@ -523,8 +528,8 @@ export function ProjectSettingsSheet({
               </div>
             )}
 
-            <button type="button" className="planning-secondary-button project-settings__refresh" disabled={loading || mutationPending} onClick={() => void refreshProjects()}>
-              {loading ? "Обновляем…" : "Обновить список"}
+            <button type="button" className="planning-secondary-button project-settings__refresh" disabled={manualRefresh || mutationPending} aria-busy={manualRefresh} onClick={() => void refreshProjects()}>
+              {manualRefresh ? "Обновляем…" : "Обновить список"}
             </button>
           </>
         )}

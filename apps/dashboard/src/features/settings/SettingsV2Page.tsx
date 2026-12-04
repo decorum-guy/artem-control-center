@@ -551,7 +551,7 @@ function CalendarSettingsSheet({
           <p className="settings-calendar-source-refresh__hint">Проверяет доступные календари и их цвета у источника.</p>
         </div>
         {sourceRefreshNotice && <p className="settings-notice" role="status" aria-live="polite">{sourceRefreshNotice}</p>}
-        {loading && <p className="settings-notice" role="status">Проверяем сохранённые цвета…</p>}
+        {loading && !preferences && <p className="settings-notice" role="status">Проверяем сохранённые цвета…</p>}
         {!loading && !preferences && <p className="settings-notice" role="status">Настройки цветов временно недоступны. В календаре используются цвета источника.</p>}
         {preferences && !preferences.available && <p className="settings-notice" role="status">Сохранённые настройки цветов временно недоступны. В календаре используются цвета источника.</p>}
         {!loading && calendars.length === 0 && <p className="settings-notice">Календари пока не получены. Обновление списка источников выполняется отдельно.</p>}

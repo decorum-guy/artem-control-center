@@ -121,7 +121,7 @@ function ProblemRow({ problem, onEvidence }: { problem: DiagnosticsProblem; onEv
       </div>
       <div className="system-problem-row__meta">
         <StatusText label={problemStateLabel(problem.state)} tone={problemTone(problem.state)} />
-        <span>{systemTimeLabel(problem.freshness ?? `Наблюдалось ${problem.lastObservedAt}`)}</span>
+        {problem.freshness && <span className="system-problem-freshness">{systemTimeLabel(problem.freshness)}</span>}
       </div>
       {problem.technicalEvidence && <button type="button" className="system-problem-evidence" onClick={() => onEvidence(problem)}>Показать сырую ошибку</button>}
     </article>
@@ -167,16 +167,17 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
   const relevant = visibleSystemServices(subjects);
   const { problems, attention, checking } = diagnosticsOverview(sharedDiagnostics, snapshot);
   const counts = countHealth(relevant);
+  const reportMissing = sharedDiagnostics.status === "unavailable" && !attention.length;
   const aggregateLabel = checking
     ? "Проверяем состояние"
-    : !relevant.length
+    : reportMissing || !relevant.length
     ? "Состояние недоступно"
     : attention.length
       ? `Требуют внимания · ${attention.length}`
       : "В норме";
   const aggregateTone = checking
     ? "neutral"
-    : !relevant.length
+    : reportMissing || !relevant.length
     ? "unavailable"
     : attention.length
       ? problemTone(attention[0].state)
@@ -234,18 +235,18 @@ export function SystemV2Page({ snapshot }: { snapshot: DashboardSnapshot }) {
         <header className="system-problem-surface__header">
           <div>
             <p className="section-kicker">Проблемы и диагностика</p>
-            <h2>{checking ? "Проверяем диагностику" : attention.length ? `Требуют внимания · ${attention.length}` : "Все системы в норме"}</h2>
+            <h2>{checking ? "Проверяем диагностику" : attention.length ? `Требуют внимания · ${attention.length}` : reportMissing ? "Диагностика недоступна" : "Все системы в норме"}</h2>
           </div>
           <button type="button" onClick={() => void copyReport()} data-testid="copy-diagnostics">
             Скопировать диагностику
           </button>
         </header>
-        {sharedDiagnostics.status === "checking" ? <p className="system-problem-empty" role="status">Проверяем диагностику…</p> : problems?.length ? (
+        {checking && !problems?.length ? <p className="system-problem-empty" role="status">Проверяем диагностику…</p> : problems?.length ? (
           <div className="system-problem-list">
             {problems.map((item) => <ProblemRow key={item.id} problem={item} onEvidence={setSelectedProblem} />)}
           </div>
         ) : (
-          <p className="system-problem-empty">Текущих проблем не обнаружено.</p>
+          <p className="system-problem-empty">{reportMissing ? "Не удалось получить отчёт панели." : "Текущих проблем не обнаружено."}</p>
         )}
         {copyState === "copied" && <p className="system-problem-feedback" role="status">Диагностика скопирована.</p>}
         {copyState === "fallback" && (

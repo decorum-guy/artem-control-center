@@ -5,7 +5,7 @@ type SnapshotHandler = (snapshot: DashboardSnapshot) => void;
 type ErrorHandler = (message: string) => void;
 type EventSourceFactory = (url: string) => EventSource;
 
-const CALM_RECONCILIATION_MS = 45_000;
+export const CALM_RECONCILIATION_MS = 45_000;
 const FALLBACK_POLL_MS = 5_000;
 const HIDDEN_RECONCILIATION_MS = 60_000;
 const MAX_RECONNECT_MS = 30_000;

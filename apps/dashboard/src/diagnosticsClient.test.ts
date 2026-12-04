@@ -33,7 +33,7 @@ describe("snapshot-identity-aware diagnostics client", () => {
     expect((await fetchDiagnosticsReport(production(100))).problems).toHaveLength(1);
     expect((await fetchDiagnosticsReport(production(101))).problems).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/v1/diagnostics", { cache: "no-store" });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/v1/diagnostics", { cache: "no-store", signal: expect.anything() });
   });
 
   it("shares one same-identity in-flight request", async () => {
@@ -45,7 +45,7 @@ describe("snapshot-identity-aware diagnostics client", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     resolve({ ok: true, json: async () => report(101, []) });
     await expect(Promise.all([first, second])).resolves.toHaveLength(2);
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/diagnostics?scenario=coffee-off", { cache: "no-store" });
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/diagnostics?scenario=coffee-off", { cache: "no-store", signal: expect.anything() });
   });
 
   it("isolates same-revision fixture scenarios without reusing a ready report", async () => {
@@ -56,12 +56,14 @@ describe("snapshot-identity-aware diagnostics client", () => {
     await expect(fetchDiagnosticsReport(fixture(1, "coffee-off"))).resolves.toMatchObject({ problems: [{ id: "coffee-off" }] });
     await expect(fetchDiagnosticsReport(fixture(1, "home-ha-stale"))).resolves.toMatchObject({ problems: [{ id: "home-ha-stale" }] });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/v1/diagnostics?scenario=coffee-off", { cache: "no-store" });
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/v1/diagnostics?scenario=home-ha-stale", { cache: "no-store" });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/v1/diagnostics?scenario=coffee-off", { cache: "no-store", signal: expect.anything() });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/v1/diagnostics?scenario=home-ha-stale", { cache: "no-store", signal: expect.anything() });
   });
 
-  it("uses no fallback while checking, the report when ready, and fallback only when unavailable", () => {
-    expect(diagnosticsProblems({ status: "checking", report: null }, snapshot)).toBeNull();
+  it("shows problems from the current snapshot during a delayed report and never assumes an empty read is healthy", () => {
+    const pending = { status: "checking", report: null } as const;
+    expect(diagnosticsOverview(pending, snapshot)).toMatchObject({ checking: false, attention: [{ id: "planning:source" }] });
+    expect(diagnosticsOverview(pending, { ...snapshot, planning: null })).toMatchObject({ checking: true, attention: [] });
     expect(diagnosticsProblems({ status: "ready", report: report(101, []) }, snapshot)).toEqual([]);
     expect(diagnosticsProblems({ status: "unavailable", report: null }, snapshot)).toHaveLength(1);
   });
@@ -96,6 +98,34 @@ describe("snapshot-identity-aware diagnostics client", () => {
     }));
     for (let revision = 1; revision <= 8; revision += 1) await fetchDiagnosticsReport(fixture(revision, `scenario-${revision}`));
     expect(readyDiagnosticsCacheSizeForTests()).toBe(2);
+  });
+
+  it("retains a bounded presentation for a new revision and prioritizes newly observed problems", async () => {
+    const queue: Array<(value: unknown) => void> = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(resolve => queue.push(resolve))));
+    let latest!: DiagnosticsState;
+    function Harness({ revision }: { revision: number }) {
+      latest = useDiagnosticsReport(production(revision));
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    const render = (revision: number) => act(async () => root.render(createElement(Harness, { revision })));
+    await render(100);
+    await act(async () => queue.shift()!({ ok: true, json: async () => report(100, []) }));
+    await render(101);
+    expect(latest.status).toBe("refreshing");
+    expect(diagnosticsOverview(latest, { ...snapshot, planning: null })).toMatchObject({ checking: false, attention: [] });
+    expect(diagnosticsOverview(latest, snapshot).attention).toMatchObject([{ id: "planning:source" }]);
+    await act(async () => queue.shift()!({ ok: false }));
+    expect(latest).toMatchObject({ status: "unavailable", report: null });
+    await render(102);
+    await act(async () => queue.shift()!({ ok: true, json: async () => report(102, []) }));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 52_000);
+    try {
+      await render(103);
+      expect(latest).toMatchObject({ status: "checking", report: null });
+    } finally { clock.mockRestore(); await act(async () => root.unmount()); }
   });
 
   it("synchronously hides a ready report while the same revision switches fixture scenario", async () => {

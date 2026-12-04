@@ -66,7 +66,7 @@ export function DeviceVisibilitySettingsSheet({ onClose }: { onClose: () => void
       onClose={onClose}
     >
       <div className="settings-v2-sheet-content device-visibility-settings" data-testid="device-visibility-settings">
-        {loading && <p className="settings-notice" role="status">Проверяем сохранённое состояние…</p>}
+        {loading && !settings && <p className="settings-notice" role="status">Проверяем сохранённое состояние…</p>}
         {!loading && !settings && <p className="settings-notice" role="status">Настройки видимости временно недоступны.</p>}
         {settings && !settings.available && <p className="settings-notice" role="status">Сохранённые настройки недоступны. Используется безопасное состояние: устройство показывается.</p>}
         {kettle && (

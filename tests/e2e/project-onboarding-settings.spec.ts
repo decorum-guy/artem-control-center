@@ -407,6 +407,29 @@ test.describe("Slice C/D monitor-only project onboarding in Settings", () => {
     await expect(page.getByTestId("settings-projects-sheet")).toContainText("Нет добавленных проектов.");
   });
 
+  test("keeps a confirmed project list and focus quiet during a background read", async ({ page }) => {
+    await openProjectSheet(page, await installFixtures(page, { initial: registry([project()]) }));
+    const sheet = page.getByTestId("settings-projects-sheet");
+    const button = sheet.getByRole("button", { name: "Обновить список" });
+    await button.focus();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/v1/settings/projects", async route => {
+      await pending;
+      await route.fallback();
+    });
+    const read = page.waitForRequest(request => new URL(request.url()).pathname === "/api/v1/settings/projects");
+    await page.evaluate(() => window.dispatchEvent(new Event("artem-capabilities-changed")));
+    await read;
+    try {
+      await expect(sheet).not.toContainText("Обновляем подтверждённый");
+      await expect(page.getByTestId("project-card-external-api")).toBeVisible();
+      await expect(button).toBeEnabled();
+      await expect(button).toBeFocused();
+      await expect(button).toHaveAttribute("aria-busy", "false");
+    } finally { release(); }
+  });
+
   test("lists existing monitor-only projects and keeps the Sheet bounded", async ({ page }) => {
     await openProjectSheet(page, await installFixtures(page, { initial: registry([project()]) }));
     const card = page.getByTestId("project-card-external-api");
