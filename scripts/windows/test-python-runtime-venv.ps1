@@ -20,7 +20,8 @@ try {
         "scripts\setup.mjs",
         "scripts\runtime-venv.mjs",
         "scripts\python.mjs",
-        "apps\panel-agent\requirements-dev.txt"
+        "apps\panel-agent\requirements-dev.txt",
+        "apps\panel-agent\requirements-runtime.txt"
     )) {
         $destination = Join-Path $sourceRoot $file
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
@@ -42,6 +43,13 @@ def test_python_and_pytest_are_from_configured_environment():
     assert os.path.normcase(os.path.abspath(sys.executable)).startswith(expected + os.sep)
     import pytest
     assert normalized(pytest.__file__).startswith(expected + os.sep)
+
+
+def test_installed_asgi_stack_serves_requests():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    assert TestClient(FastAPI()).get("/openapi.json").status_code == 200
 '@
     Set-Content -LiteralPath (Join-Path $sourceRoot "apps\panel-agent\tests\test_configured_runtime_venv.py") -Value $pythonRegression -Encoding ASCII
 
