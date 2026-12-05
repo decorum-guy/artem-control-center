@@ -57,6 +57,42 @@ finally {
     if (Test-Path -LiteralPath $leaseRoot) { Remove-Item -LiteralPath $leaseRoot -Recurse -Force }
 }
 
+# An independently started updater can already own the transaction when the
+# timer gets here. Only a matching live owner permits the next pass to retry.
+function Test-ArtemUpdaterOwnerProcess {
+    param([int]$OwnerPid, [string]$RequestId)
+    return $OwnerPid -eq 123 -and $RequestId -eq $request
+}
+function Get-ArtemJsonPayload {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+}
+$preflightRoot = Join-Path ([IO.Path]::GetTempPath()) ("artem-auto-preflight-" + [guid]::NewGuid().ToString("N"))
+try {
+    New-Item -ItemType Directory -Path $preflightRoot | Out-Null
+    $paths = [pscustomobject]@{
+        UpdateLock = Join-Path $preflightRoot "update-lock.json"
+        UpdateTransactionState = Join-Path $preflightRoot "update-transaction.json"
+    }
+    Assert-True ((Get-ArtemAutomaticPreflightState $paths) -eq "clear") "Empty runtime allows preflight"
+    @{schemaVersion=1; status="updating"; requestId=$request; ownerPid=123} |
+        ConvertTo-Json | Set-Content -LiteralPath $paths.UpdateLock
+    Assert-True ((Get-ArtemAutomaticPreflightState $paths) -eq "busy") "Existing lease blocks competing handoff"
+    $marker = @{schemaVersion=1; status="incomplete"; requestId=$request}
+    $marker | ConvertTo-Json | Set-Content -LiteralPath $paths.UpdateTransactionState
+    Assert-True ((Get-ArtemAutomaticPreflightState $paths) -eq "busy") "Matching live transaction defers without taking its lease"
+    $marker.requestId = "a" * 24
+    $marker | ConvertTo-Json | Set-Content -LiteralPath $paths.UpdateTransactionState
+    Assert-True ((Get-ArtemAutomaticPreflightState $paths) -eq "recovery_required") "Mismatched transaction requires recovery"
+    Remove-Item -LiteralPath $paths.UpdateLock
+    Assert-True ((Get-ArtemAutomaticPreflightState $paths) -eq "recovery_required") "Orphan transaction must not be replayed"
+}
+finally {
+    Remove-Item Function:Test-ArtemUpdaterOwnerProcess, Function:Get-ArtemJsonPayload
+    Remove-Item -LiteralPath $preflightRoot -Recurse -Force
+}
+
 # Execute the actual spawn function against a deliberately failing cmdlet stub.
 # No powershell updater/device process is created by this test.
 $oldStartProcessFunction = Get-Item Function:Start-Process -ErrorAction SilentlyContinue
