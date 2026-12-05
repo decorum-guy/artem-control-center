@@ -62,7 +62,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: apps/panel-agent/requirements-dev.txt
+          cache-dependency-path: |
+            apps/panel-agent/requirements-dev.txt
+            apps/panel-agent/requirements-runtime.txt
 
       - name: Bootstrap project
         # setup-python owns PATH; the Windows `py` launcher can select a newer,
