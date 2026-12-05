@@ -498,6 +498,45 @@ class NativeExecutorHttpTests(unittest.TestCase):
             self.assertEqual(self.post(action="media-pause"), (502, {"outcome": "unconfirmed"}))
         self.assertEqual(self.tv.effects, ["cmd media_session dispatch pause"])
 
+    def test_pinned_playback_readback_waits_through_transient_snapshots_once(self):
+        for action, target, initial in (("media-pause", True, 3), ("media-play", False, 2)):
+            with self.subTest(action=action):
+                self.tv.effects.clear()
+                self.tv.playback = initial
+                shell = self.tv.shell
+                observations = iter((
+                    "Media button session is null\nSessions Stack - have 0 sessions:\n",
+                    media_stack(session_record("fixture.player", "movie", 100, state=6)),
+                    media_stack(session_record("fixture.player", "movie", 100, state=2 if target else 3, actions=0))
+                    .replace("fixture.player/movie (userId=0)\n", "null\n", 1),
+                ))
+
+                def momentarily_missing(command, *, timeout):
+                    if command.startswith("dumpsys media_session") and self.tv.effects:
+                        return next(observations)
+                    return shell(command, timeout=timeout)
+
+                with patch.object(self.tv, "shell", momentarily_missing):
+                    self.assertEqual(self.post(action=action), (200, {"outcome": "confirmed", "mediaPaused": target}))
+                self.assertEqual(self.tv.effects, ["cmd media_session dispatch " + action.removeprefix("media-")])
+
+    def test_replaced_playback_session_cannot_confirm_the_previous_one(self):
+        self.tv.playback = 3
+        shell = self.tv.shell
+        replacement_reads = 0
+
+        def replaced(command, *, timeout):
+            nonlocal replacement_reads
+            if command.startswith("dumpsys media_session") and self.tv.effects:
+                replacement_reads += 1
+                return media_stack(session_record("fixture.player", "movie", 999, state=2))
+            return shell(command, timeout=timeout)
+
+        with patch.object(self.tv, "shell", replaced):
+            self.assertEqual(self.post(action="media-pause"), (502, {"outcome": "unconfirmed"}))
+        self.assertEqual(replacement_reads, 1)
+        self.assertEqual(self.tv.effects, ["cmd media_session dispatch pause"])
+
     def test_invalid_types_ranges_and_extra_fields_do_not_touch_tv(self):
         for payload in [
             {"action": "mute-set", "muted": 1},
