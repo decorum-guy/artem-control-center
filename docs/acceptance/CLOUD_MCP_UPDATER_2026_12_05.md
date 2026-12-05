@@ -10,6 +10,9 @@
 | Квитанции Windows и отдельный OAuth scope | [панель #423](https://github.com/decorum-guy/artem-control-center/pull/423/checks) · [AliceTG_Bot #49](https://github.com/decorum-guy/AliceTG_Bot/pull/49/checks) | `18070348d24cff45903b127856725d4cc86b1de9` · `a32d4efeef78fa8215845e7f2d0dd34bffbc4964` |
 | Android readback | [панель #424](https://github.com/decorum-guy/artem-control-center/pull/424/checks) | `8b30389703c148d6a6a189e719b27a997b14c99d` |
 
+Для указанных head панель #421–#424 завершила 6/6 проверок на каждом PR.
+AliceTG_Bot #48 и #49 завершили 3/3 на каждом PR.
+
 На чистой Python 3.12 FastAPI 0.165.1 с OpenTelemetry 1.46.0 падал на вызове
 `get_logger`. С 0.165.2 и 1.46.1 тот же запрос вернул 200. Чистая установка,
 `pip check`, валидация проекта и метаданные wheel прошли. Штатный setup из
