@@ -1,5 +1,17 @@
 # Roadmap
 
+## Облачный MCP и автономный Samsung · 05.12.2026
+
+- [x] Чистая установка воспроизведена и исправлена. Windows CI проверил отдельный runtime с ASGI-запросом. [#421](https://github.com/decorum-guy/artem-control-center/pull/421)
+- [x] Gate проверил точный main и обязательные jobs за 10 запросов. Добавлена запись увиденной попытки и обработка занятого lease. [#422](https://github.com/decorum-guy/artem-control-center/pull/422)
+- [ ] Дождаться установки следующего согласованного main по таймеру и проверить SHA и readiness.
+- [ ] Завершить вход владельца для облачного read-only MCP и получить ответ модели в веб-ChatGPT. [AliceTG_Bot #48](https://github.com/decorum-guy/AliceTG_Bot/pull/48)
+- [ ] Ревью права `samsung:install` и квитанций перед включением. [#423](https://github.com/decorum-guy/artem-control-center/pull/423) · [AliceTG_Bot #49](https://github.com/decorum-guy/AliceTG_Bot/pull/49)
+- [x] Завершено исходное суточное наблюдение Bluetooth, CSV сохранён.
+- [ ] Повторить #411 на принятом Executor, закончить музыкальный выбор и очный проход #414. Для #405 нужны внешние журналы.
+
+[Протокол и доказательства](acceptance/CLOUD_MCP_UPDATER_2026_12_05.md).
+
 ## Актуальное ревью и следующий этап · 04.12.2026
 
 [Проект задания локальному агенту: облачный MCP и автономный Samsung](prompts/LOCAL_CLOUD_MCP_AND_UPDATER_2026_12_04.md).
