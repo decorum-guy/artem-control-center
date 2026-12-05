@@ -30,24 +30,25 @@ class API(m.GitHub):
                     "head_branch": "main", "head_sha": SHA, "status": "completed", "conclusion": "success",
                     "repository": {"id": RID}, "head_repository": {"id": RID}}
         self.runs = [self.run]
-        self.jobs = [{"name": name, "status": "completed", "conclusion": "success", "head_sha": SHA} for name in ("Linux", "Windows")]
+        self.jobs = [
+            {"name": name, "status": "completed", "conclusion": "success", "head_sha": SHA,
+             "id": job_id, "run_id": 12, "run_attempt": 2}
+            for job_id, name in enumerate(("Linux", "Windows"), start=101)
+        ]
         self.main_sha = SHA
         self.repo_id = RID
-        self.current = None
         self.job_pages = None
 
     def get(self, path):
         self.calls.append(path)
         if path.endswith("/branches/main"):
             return {"commit": {"sha": self.main_sha}}
-        if "/workflows/" in path:
+        if "/actions/runs?" in path:
             return {"total_count": len(self.runs), "workflow_runs": copy.deepcopy(self.runs)}
         if "/jobs?" in path:
             if self.job_pages:
                 return self.job_pages[int(path.rsplit("=", 1)[1]) - 1]
             return {"total_count": len(self.jobs), "jobs": copy.deepcopy(self.jobs)}
-        if "/actions/runs/" in path:
-            return copy.deepcopy(self.current or self.run)
         return {"id": self.repo_id, "full_name": REPO, "default_branch": "main", "archived": False, "disabled": False}
 
 
@@ -82,10 +83,10 @@ class PublicGitHubTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             state = m.State(root)
             with patch.object(m.time, "time", return_value=3600):
-                for _ in range(7):
+                for _ in range(6):
                     self.assertTrue(state.reserve_public_request())
             with patch.object(m.time, "time", return_value=4000):
-                for _ in range(m.PUBLIC_API_BUDGET - 7):
+                for _ in range(m.PUBLIC_API_BUDGET - 6):
                     self.assertTrue(state.reserve_public_request())
 
             api = API()
@@ -112,7 +113,7 @@ class PublicGitHubTests(unittest.TestCase):
             with patch.object(m.time, "time", return_value=7601):
                 m.reconcile(config, state, api, deploy)
                 self.assertEqual(calls, [SHA])
-                self.assertEqual(len(api.calls), 8)
+                self.assertEqual(len(api.calls), 7)
                 self.assertEqual(state.get("panel")["status"], "deployed")
 
     def test_public_mode_sends_no_token_and_rejects_private_repository(self):
@@ -125,7 +126,9 @@ class PublicGitHubTests(unittest.TestCase):
                 }).encode()
                 with self.assertRaisesRegex(m.Blocked, "github_token_required"):
                     client.main(TARGET)
-                self.assertFalse(opened.call_args.args[0].has_header("Authorization"))
+                request = opened.call_args.args[0]
+                self.assertFalse(request.has_header("Authorization"))
+                self.assertEqual(request.get_header("Cache-control"), "no-cache")
 
 
 class GateTests(unittest.TestCase):
@@ -134,7 +137,9 @@ class GateTests(unittest.TestCase):
 
     def test_exact_main_green_job_receipt(self):
         self.assertEqual(self.api.main(TARGET), SHA)
-        self.assertEqual(self.api.green(TARGET, SHA), [{"workflow": "ci.yml", "run_id": 12, "attempt": 2}])
+        receipt, = self.api.green(TARGET, SHA)
+        self.assertEqual((receipt["workflow"], receipt["run_id"], receipt["attempt"]), ("ci.yml", 12, 2))
+        self.assertEqual([job["job_id"] for job in receipt["jobs"]], [101, 102])
         self.assertTrue(any("attempts/2/jobs" in c for c in self.api.calls))
 
     def test_repository_numeric_identity_pinned(self):
@@ -166,6 +171,7 @@ class GateTests(unittest.TestCase):
             (self.api.jobs[:1], "ci_jobs_missing"),
             ([self.api.jobs[0], dict(self.api.jobs[1], conclusion="skipped")], "ci_jobs_not_green"),
             ([self.api.jobs[0], dict(self.api.jobs[1], head_sha=NEXT)], "ci_jobs_not_green"),
+            ([self.api.jobs[0], dict(self.api.jobs[1], run_attempt=1)], "ci_jobs_not_green"),
             (self.api.jobs + [self.api.jobs[0]], "ci_jobs_missing"),
         ]:
             with self.subTest(reason=reason):
@@ -175,7 +181,7 @@ class GateTests(unittest.TestCase):
                     api.green(TARGET, SHA)
 
     def test_all_jobs_must_pass_even_if_not_in_required_names(self):
-        self.api.jobs.append({"name": "New security gate", "status": "completed", "conclusion": "failure", "head_sha": SHA})
+        self.api.jobs.append(dict(self.api.jobs[0], id=103, name="New security gate", conclusion="failure"))
         with self.assertRaisesRegex(m.Blocked, "ci_jobs_not_green"):
             self.api.green(TARGET, SHA)
 
@@ -184,7 +190,7 @@ class GateTests(unittest.TestCase):
         calls = 0
         def get(path):
             nonlocal calls
-            if "/workflows/" in path:
+            if "/actions/runs?" in path:
                 calls += 1
                 if calls == 2:
                     self.api.runs.append(dict(self.api.run, id=13, run_number=8, status="queued", conclusion=None))
@@ -199,9 +205,29 @@ class GateTests(unittest.TestCase):
         self.assertTrue(any("page=2" in c for c in self.api.calls))
 
     def test_rerun_started_while_reading_jobs_blocks(self):
-        self.api.current = dict(self.api.run, run_attempt=3, status="in_progress", conclusion=None)
-        with self.assertRaisesRegex(m.Blocked, "ci_changed"):
+        original = self.api.get
+
+        def get(path):
+            result = original(path)
+            if "/jobs?" in path:
+                self.api.runs[0] = dict(self.api.run, run_attempt=3, status="in_progress", conclusion=None)
+            return result
+
+        self.api.get = get
+        with self.assertRaisesRegex(m.Blocked, "ci_changed") as caught:
             self.api.green(TARGET, SHA)
+        self.assertEqual(caught.exception.runs[0]["attempt"], 3)
+
+    def test_multiple_workflows_share_two_snapshots_and_persist_ci_evidence(self):
+        target = dict(TARGET, required_workflows={"ci.yml": ["Linux", "Windows"], "runtime.yml": ["Runtime"]})
+        self.api.runs.append(dict(self.api.run, id=22, path=".github/workflows/runtime.yml", status="queued", conclusion=None))
+        with tempfile.TemporaryDirectory() as root:
+            state = m.State(root)
+            m.reconcile({"targets": [target]}, state, self.api, lambda *_: self.fail("queued CI cannot dispatch"))
+            saved, = m.State(root).ci_status()
+            self.assertEqual((saved["status"], saved["revision"]), ("ci_not_green", SHA))
+            self.assertEqual([item["run_id"] for item in saved["runs"]], [12, 22])
+            self.assertEqual(sum("/actions/runs?" in path for path in self.api.calls), 1)
 
 
 class StubGitHub:

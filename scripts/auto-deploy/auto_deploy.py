@@ -22,7 +22,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.error import URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -38,7 +38,11 @@ PUBLIC_API_BUDGET = 50
 
 
 class Blocked(Exception):
-    """Only fixed, safe reason codes leave this module."""
+    """Only fixed reason codes and selected CI metadata leave this module."""
+
+    def __init__(self, reason, runs=None):
+        super().__init__(reason)
+        self.runs = runs
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -116,7 +120,7 @@ class GitHub:
             raise Blocked("invalid_github_path")
         headers = {
             "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Artem-Control-Center-Auto-Deploy/1",
+            "User-Agent": "Artem-Control-Center-Auto-Deploy/1", "Cache-Control": "no-cache",
         }
         if self.token_file is not None:
             headers["Authorization"] = "Bearer " + secret(self.token_file)
@@ -144,74 +148,96 @@ class GitHub:
         result = self.get(base + "/branches/main")
         return require_sha(result.get("commit", {}).get("sha"))
 
-    def green(self, target, sha):
-        """Require latest push run and every expected job, on the same exact SHA.
+    def _latest_runs(self, path, target, sha):
+        data = self.get(path)
+        runs = data.get("workflow_runs")
+        if not isinstance(runs, list) or type(data.get("total_count")) is not int or data["total_count"] != len(runs):
+            # A truncated list cannot prove that the selected run is latest.
+            raise Blocked("ci_response_incomplete")
+        repository_id = target["repository_id"]
+        workflows = {".github/workflows/" + name: name for name in target["required_workflows"]}
+        latest = {}
+        for run in runs:
+            if not isinstance(run, dict):
+                raise Blocked("ci_response_invalid")
+            workflow = workflows.get(run.get("path"))
+            if not workflow or (run.get("head_sha"), run.get("head_branch"), run.get("event")) != (sha, "main", "push"):
+                continue
+            if (run.get("repository") or {}).get("id") != repository_id or (run.get("head_repository") or {}).get("id") != repository_id:
+                continue
+            key = tuple(run.get(field) for field in ("run_number", "run_attempt", "id"))
+            if any(type(value) is not int or value < 1 for value in key):
+                raise Blocked("ci_response_invalid")
+            if workflow not in latest or key > latest[workflow][0]:
+                latest[workflow] = (key, run)
+        return {workflow: item[1] for workflow, item in latest.items()}
 
-        No acceptance of pull_request/check-suite summaries, skipped jobs, an
-        older successful attempt, or success inferred from a workflow name.
-        """
+    @staticmethod
+    def _run_receipt(workflow, run):
+        if run is None:
+            return {"workflow": workflow, "status": "missing"}
+        return {
+            "workflow": workflow, "run_id": run["id"], "attempt": run["run_attempt"],
+            "status": run["status"] if run.get("status") in ("completed", "queued", "in_progress", "waiting", "pending", "requested") else "other",
+            "green": run.get("status") == "completed" and run.get("conclusion") == "success",
+        }
+
+    def _attempt_jobs(self, base, run, sha, expected_jobs, receipt):
+        jobs = []
+        total = None
+        for page in range(1, 11):
+            result = self.get(base + f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page={page}")
+            batch, count = result.get("jobs"), result.get("total_count")
+            if not isinstance(batch, list) or type(count) is not int or count < 0 or (total is not None and count != total):
+                raise Blocked("ci_jobs_invalid")
+            total = count
+            jobs.extend(batch)
+            if len(jobs) == total:
+                break
+            if not batch or len(jobs) > total:
+                raise Blocked("ci_jobs_incomplete")
+        else:
+            raise Blocked("ci_jobs_incomplete")
+        if any(not isinstance(job, dict) or not isinstance(job.get("name"), str)
+               or type(job.get("id")) is not int or job["id"] < 1 for job in jobs):
+            raise Blocked("ci_jobs_invalid")
+        names = {job["name"] for job in jobs}
+        if len(names) != total or len({job["id"] for job in jobs}) != total or not set(expected_jobs).issubset(names):
+            raise Blocked("ci_jobs_missing")
+        job_evidence = []
+        for job in jobs:
+            passed = (job.get("head_sha"), job.get("run_id"), job.get("run_attempt"), job.get("status"), job.get("conclusion")) == (
+                sha, run["id"], run["run_attempt"], "completed", "success"
+            )
+            job_evidence.append({"job_id": job["id"], "name": job["name"] if job["name"] in expected_jobs else None, "green": passed})
+        receipt["jobs"] = job_evidence
+        if not all(job["green"] for job in job_evidence):
+            raise Blocked("ci_jobs_not_green")
+
+    def green(self, target, sha):
+        """Check exact-SHA push attempts, then revalidate all latest runs together."""
         require_sha(sha)
         base = "/repos/" + target["repository"]
-        evidence = []
-        for workflow, expected_jobs in target["required_workflows"].items():
-            query = urlencode({"branch": "main", "event": "push", "head_sha": sha, "per_page": 100})
-            data = self.get(base + "/actions/workflows/" + quote(workflow, safe="") + "/runs?" + query)
-            if not isinstance(data.get("workflow_runs"), list) or data.get("total_count", 0) > 100:
-                raise Blocked("ci_response_incomplete")
-            runs = [r for r in data["workflow_runs"] if (
-                r.get("head_sha") == sha and r.get("head_branch") == "main" and r.get("event") == "push"
-                and r.get("path") == ".github/workflows/" + workflow
-                and r.get("repository", {}).get("id") == target["repository_id"]
-                and r.get("head_repository", {}).get("id") == target["repository_id"]
-            )]
-            if not runs:
-                raise Blocked("ci_missing")
-            try:
-                run = max(runs, key=lambda r: (int(r["run_number"]), int(r["run_attempt"]), int(r["id"])))
-                run_id, attempt = int(run["id"]), int(run["run_attempt"])
-                if run_id < 1 or attempt < 1:
-                    raise ValueError()
-            except (KeyError, ValueError, TypeError):
-                raise Blocked("ci_response_invalid") from None
-            if run.get("status") != "completed" or run.get("conclusion") != "success":
-                raise Blocked("ci_not_green")
-            jobs = []
-            for page in range(1, 11):
-                result = self.get(base + f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page={page}")
-                batch = result.get("jobs")
-                if not isinstance(batch, list) or not isinstance(result.get("total_count"), int):
-                    raise Blocked("ci_jobs_invalid")
-                jobs.extend(batch)
-                if len(jobs) >= result["total_count"]:
-                    break
-            else:
-                raise Blocked("ci_jobs_incomplete")
-            names = [j.get("name") for j in jobs]
-            if len(names) != len(set(names)) or not set(expected_jobs).issubset(names):
-                raise Blocked("ci_jobs_missing")
-            if any(j.get("head_sha") != sha or j.get("status") != "completed" or j.get("conclusion") != "success" for j in jobs):
-                raise Blocked("ci_jobs_not_green")
-            # A rerun can start while jobs are read. Re-read this attempt before
-            # returning the receipt; the caller rechecks main before dispatch.
-            current = self.get(base + f"/actions/runs/{run_id}")
-            if (current.get("run_attempt") != attempt or current.get("status") != "completed"
-                    or current.get("conclusion") != "success" or current.get("head_sha") != sha):
-                raise Blocked("ci_changed_during_check")
-            evidence.append({"workflow": workflow, "run_id": run_id, "attempt": attempt})
-        # Revalidate all receipts together after the last workflow. A rerun
-        # of an earlier workflow must not slip through while later jobs load.
+        query = urlencode({"branch": "main", "event": "push", "head_sha": sha, "per_page": 100})
+        path = base + "/actions/runs?" + query
+        latest = self._latest_runs(path, target, sha)
+        required = target["required_workflows"]
+        evidence = [self._run_receipt(workflow, latest.get(workflow)) for workflow in required]
+        if len(latest) != len(required):
+            raise Blocked("ci_missing", evidence)
+        if not all(item["green"] for item in evidence):
+            raise Blocked("ci_not_green", evidence)
+        try:
+            for receipt in evidence:
+                workflow = receipt["workflow"]
+                self._attempt_jobs(base, latest[workflow], sha, required[workflow], receipt)
+            current = self._latest_runs(path, target, sha)
+        except Blocked as exc:
+            raise Blocked(str(exc), evidence) from None
         for item in evidence:
-            query = urlencode({"branch": "main", "event": "push", "head_sha": sha, "per_page": 100})
-            data = self.get(base + "/actions/workflows/" + quote(item["workflow"], safe="") + "/runs?" + query)
-            if not isinstance(data.get("workflow_runs"), list) or data.get("total_count", 0) > 100:
-                raise Blocked("ci_response_incomplete")
-            runs = [r for r in data["workflow_runs"] if r.get("head_sha") == sha and r.get("head_branch") == "main" and r.get("event") == "push" and r.get("path") == ".github/workflows/" + item["workflow"]]
-            try:
-                latest = max(runs, key=lambda r: (int(r["run_number"]), int(r["run_attempt"]), int(r["id"])))
-            except (ValueError, TypeError, KeyError):
-                raise Blocked("ci_response_invalid") from None
-            if (latest.get("id") != item["run_id"] or latest.get("run_attempt") != item["attempt"] or latest.get("status") != "completed" or latest.get("conclusion") != "success"):
-                raise Blocked("ci_changed_during_check")
+            refreshed = self._run_receipt(item["workflow"], current.get(item["workflow"]))
+            if not refreshed.get("green") or (refreshed["run_id"], refreshed["attempt"]) != (item["run_id"], item["attempt"]):
+                raise Blocked("ci_changed_during_check", [self._run_receipt(workflow, current.get(workflow)) for workflow in required])
         return evidence
 
 
@@ -226,6 +252,7 @@ class State:
             db.execute("CREATE TABLE IF NOT EXISTS deliveries (id TEXT PRIMARY KEY, received REAL NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS public_requests (at REAL NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS public_polls (id INTEGER PRIMARY KEY, at REAL NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS ci_observations (target TEXT PRIMARY KEY, revision TEXT NOT NULL, observed REAL NOT NULL, status TEXT NOT NULL, runs TEXT NOT NULL)")
         if os.name != "nt":
             self.path.chmod(0o600)
 
@@ -285,6 +312,16 @@ class State:
     def status(self):
         with self.connect() as db:
             return [dict(row) for row in db.execute("SELECT * FROM targets ORDER BY id")]
+
+    def record_ci(self, target, sha, status, runs):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO ci_observations VALUES (?, ?, ?, ?, ?)",
+                       (target, sha, time.time(), status, json.dumps(runs, separators=(",", ":"))))
+
+    def ci_status(self):
+        with self.connect() as db:
+            return [dict(row, runs=json.loads(row["runs"]))
+                    for row in db.execute("SELECT * FROM ci_observations ORDER BY target")]
 
     def has_public_capacity(self, required):
         with self.connect() as db:
@@ -413,11 +450,9 @@ def reconcile(config, state, github, adapter=execute_adapter, should_stop=None):
                 state.set(kind, previous["revision"], "uncertain", "operator_recovery_required")
                 continue
             if public_state is not None:
-                # Allow both main reads, plus the run, first jobs page, run
-                # detail and final refresh for each workflow. Without this
-                # check partial passes can spend quota as quickly as it ages
-                # out, leaving too little for an entire proof every time.
-                required = 4 + 4 * len(target["required_workflows"])
+                # Two repository/branch reads, two run snapshots and at
+                # least one jobs page per workflow.
+                required = 6 + len(target["required_workflows"])
                 if not public_state.has_public_capacity(required):
                     state.set(kind, previous["revision"] if previous else None,
                               "waiting", "github_public_rate_limited")
@@ -431,7 +466,8 @@ def reconcile(config, state, github, adapter=execute_adapter, should_stop=None):
                 if state.attempt(kind, sha) in KNOWN_FAILURE | {"failed", "uncertain", "deploying"}:
                     state.set(kind, sha, "blocked", "revision_already_attempted")
                     continue
-                github.green(target, sha)
+                evidence = github.green(target, sha)
+                state.record_ci(kind, sha, "green", evidence)
                 # Exact-main race check immediately before writing durable intent.
                 if github.main(target) != sha:
                     raise Blocked("main_changed_during_check")
@@ -449,6 +485,8 @@ def reconcile(config, state, github, adapter=execute_adapter, should_stop=None):
                 if outcome == "uncertain":
                     break
             except Blocked as exc:
+                if sha and exc.runs is not None:
+                    state.record_ci(kind, sha, str(exc), exc.runs)
                 if sha and state.attempt(kind, sha) == "deploying":
                     state.transition(kind, sha, "uncertain", reason="operator_recovery_required")
                     break
@@ -585,7 +623,7 @@ def serve(config, state, github):
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["reconcile", "serve", "status", "reset"])
+    parser.add_argument("command", choices=["reconcile", "serve", "status", "ci-status", "reset"])
     parser.add_argument("--config", required=True)
     parser.add_argument("--target", choices=list(REPOS))
     parser.add_argument("--sha")
@@ -593,6 +631,9 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         state = State(config["state_directory"])
+        if args.command == "ci-status":
+            print(json.dumps({"schemaVersion": 1, "ci": state.ci_status()}, separators=(",", ":")))
+            return 0
         if args.command == "status":
             result = state.status()
         elif args.command == "reset":

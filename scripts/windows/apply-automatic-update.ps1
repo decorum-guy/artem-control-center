@@ -41,6 +41,27 @@ function Get-ArtemAutomaticFailureResult {
     return [pscustomobject]@{ status = "uncertain"; revision = $null; code = 2 }
 }
 
+function Get-ArtemAutomaticPreflightState {
+    param($Paths)
+    if (-not (Test-Path -LiteralPath $Paths.UpdateTransactionState)) {
+        if (Test-Path -LiteralPath $Paths.UpdateLock) { return "busy" }
+        return "clear"
+    }
+    # A live updater with the same lease and transaction is ordinary contention.
+    # An orphaned or unreadable transaction still requires operator recovery.
+    $transaction = Get-ArtemJsonPayload -Path $Paths.UpdateTransactionState
+    $lease = Get-ArtemJsonPayload -Path $Paths.UpdateLock
+    $ownerPid = 0
+    if ($null -ne $transaction -and $transaction.schemaVersion -eq 1 -and $transaction.status -eq "incomplete" -and
+        $null -ne $lease -and $lease.schemaVersion -eq 1 -and $lease.status -eq "updating" -and
+        [string]$transaction.requestId -match '^[0-9a-f]{24}$' -and [string]$transaction.requestId -ceq [string]$lease.requestId -and
+        [int]::TryParse([string]$lease.ownerPid, [ref]$ownerPid) -and
+        (Test-ArtemUpdaterOwnerProcess -OwnerPid $ownerPid -RequestId ([string]$lease.requestId))) {
+        return "busy"
+    }
+    return "recovery_required"
+}
+
 function New-ArtemAutomaticResultPayload {
     param([string]$Status, [AllowNull()][object]$Revision)
     # PowerShell's [string] parameter binding can turn $null into "". The Python
@@ -133,7 +154,9 @@ function Test-ExactReady {
 try {
     # Establish this before any other preflight failure: an existing transaction
     # may belong to a previous/unknown updater and requires recovery evidence.
-    if (Test-Path -LiteralPath $paths.UpdateTransactionState) { throw "update_recovery_required" }
+    $preflight = Get-ArtemAutomaticPreflightState -Paths $paths
+    if ($preflight -eq "busy") { Write-Result -Status "deferred" -Revision $null -Code 1 }
+    if ($preflight -ne "clear") { throw "update_recovery_required" }
     $transactionStateKnownClear = $true
     Update-ArtemProcessPath
     Set-Location -LiteralPath $paths.RepoRoot
@@ -151,8 +174,9 @@ try {
     $dirty = & git.exe status --porcelain --untracked-files=no 2>$null
     if ($LASTEXITCODE -ne 0 -or $dirty) { throw "checkout_dirty" }
     if (Test-Path -LiteralPath $paths.ManualStop) { Write-Result -Status "deferred" -Revision $null -Code 1 }
-    if (Test-Path -LiteralPath $paths.UpdateLock) { Write-Result -Status "deferred" -Revision $null -Code 1 }
-    if (Test-Path -LiteralPath $paths.UpdateTransactionState) {
+    $preflight = Get-ArtemAutomaticPreflightState -Paths $paths
+    if ($preflight -eq "busy") { Write-Result -Status "deferred" -Revision $null -Code 1 }
+    if ($preflight -ne "clear") {
         $transactionStateKnownClear = $false
         throw "update_recovery_required"
     }
