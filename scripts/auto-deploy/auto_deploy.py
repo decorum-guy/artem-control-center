@@ -33,6 +33,13 @@ REPOS = {
 }
 SUCCESS = {"deployed", "up_to_date"}
 KNOWN_FAILURE = {"rolled_back", "failed_healthy"}
+BLOCKED_PANEL_RECEIPTS = {
+    "rolled_back": ("rollback", "deployment_not_completed"),
+    "failed_healthy": ("rejected", "deployment_not_completed"),
+    "failed": ("rejected", "revision_already_attempted"),
+    "deploying": ("unknown", "operator_recovery_required"),
+    "uncertain": ("unknown", "operator_recovery_required"),
+}
 MAX_BODY = 512 * 1024
 PUBLIC_API_BUDGET = 50
 
@@ -284,6 +291,19 @@ class State:
             db.execute("INSERT OR REPLACE INTO targets VALUES (?, ?, ?, ?, ?, ?)", (target, revision, status, reason, now, installed))
             if target == "panel" and status == "uncertain":
                 self._mark_panel_receipts(db, revision, "unknown", reason, now)
+            elif target == "panel" and status == "last_verified":
+                receipt_status, receipt_reason = (
+                    ("installed", "") if installed == revision else ("rejected", "revision_already_attempted")
+                )
+                self._mark_panel_receipts(db, revision, receipt_status, receipt_reason, now)
+            elif target == "panel" and reason == "revision_already_attempted":
+                # Close any request queued by an older API after this attempt finished.
+                prior = db.execute(
+                    "SELECT status FROM attempts WHERE target=? AND revision=?", (target, revision),
+                ).fetchone()
+                if prior is not None and prior["status"] in BLOCKED_PANEL_RECEIPTS:
+                    receipt_status, receipt_reason = BLOCKED_PANEL_RECEIPTS[prior["status"]]
+                    self._mark_panel_receipts(db, revision, receipt_status, receipt_reason, now)
 
     def attempt(self, target, revision, status=None):
         with self.connect() as db:
@@ -328,6 +348,13 @@ class State:
     def reject_panel_receipts(self, revision, reason):
         with self.connect() as db:
             self._mark_panel_receipts(db, revision, "rejected", reason, time.time())
+
+    def reject_disabled_panel_requests(self):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE panel_requests SET status='rejected',reason='update_disabled',updated=? WHERE status='accepted'",
+                (time.time(),),
+            )
 
     def delivered(self, delivery):
         with self.connect() as db:
@@ -462,6 +489,8 @@ def reconcile(config, state, github, adapter=execute_adapter, should_stop=None):
             for row in pending:
                 state.set(row["id"], row["revision"], "uncertain", "operator_recovery_required")
             return state.status()
+        if not any(target["id"] == "panel" and target["enabled"] for target in config["targets"]):
+            state.reject_disabled_panel_requests()
         enabled_count = sum(target["enabled"] for target in config["targets"])
         public_state = getattr(github, "public_state", None)
         if enabled_count and public_state is not None and not public_state.reserve_public_poll(enabled_count):
@@ -492,10 +521,11 @@ def reconcile(config, state, github, adapter=execute_adapter, should_stop=None):
                 sha = github.main(target)
                 if kind == "panel":
                     state.panel_head_observed(sha)
-                if state.attempt(kind, sha) in SUCCESS:
+                previous_attempt = state.attempt(kind, sha)
+                if previous_attempt in SUCCESS:
                     state.set(kind, sha, "last_verified")
                     continue
-                if state.attempt(kind, sha) in KNOWN_FAILURE | {"failed", "uncertain", "deploying"}:
+                if previous_attempt in KNOWN_FAILURE | {"failed", "uncertain", "deploying"}:
                     state.set(kind, sha, "blocked", "revision_already_attempted")
                     continue
                 evidence = github.green(target, sha)

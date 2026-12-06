@@ -17,6 +17,12 @@ ID_PATTERN = r"^samsung-[0-9a-f]{40}$"
 SHA_PATTERN = r"^[0-9a-f]{40}$"
 RECEIPT_COLUMNS = "request_id AS requestId, revision, status, reason, updated AS updatedAt"
 OBSERVATION_MAX_AGE = 600
+FAILED_ATTEMPT_RECEIPTS = {
+    "rolled_back": ("rollback", "deployment_not_completed"),
+    "failed_healthy": ("rejected", "deployment_not_completed"),
+    "failed": ("rejected", "revision_already_attempted"),
+    "uncertain": ("unknown", "operator_recovery_required"),
+}
 
 
 class InstallRequest(BaseModel):
@@ -75,7 +81,7 @@ def build_samsung_update_router(path: Path, token: str) -> APIRouter:
         with _connect(path) as db:
             row = _candidate(db)
             result = {"status": "unavailable"}
-            if row is not None:
+            if row is not None and row["attempt_status"] not in FAILED_ATTEMPT_RECEIPTS:
                 result = {
                     "status": "green", "revision": row["revision"], "requestId": "samsung-" + row["revision"],
                     "observedAt": row["observed"], "installedRevision": row["installed_revision"],
@@ -89,18 +95,27 @@ def build_samsung_update_router(path: Path, token: str) -> APIRouter:
         with _connect(path, write=True) as db:
             receipt = _receipt(db, request.requestId)
             if receipt is None:
-                row = _candidate(db)
-                if row is None or row["revision"] != request.revision:
-                    raise HTTPException(409, "samsung_release_not_current_or_green")
-                status = "accepted"
-                if row["attempt_status"] in {"deployed", "up_to_date"} and row["installed_revision"] == request.revision:
-                    # The normal adapter has already verified this exact served SHA and readiness.
-                    status = "installed"
-                elif row["attempt_status"] == "deploying":
-                    status = "running"
+                attempt = db.execute(
+                    "SELECT status, updated FROM attempts WHERE target='panel' AND revision=?",
+                    (request.revision,),
+                ).fetchone()
+                if attempt is not None and attempt["status"] in FAILED_ATTEMPT_RECEIPTS:
+                    # Preserve the recorded result even after the green observation expires.
+                    status, reason = FAILED_ATTEMPT_RECEIPTS[attempt["status"]]
+                    updated = attempt["updated"]
+                else:
+                    row = _candidate(db)
+                    if row is None or row["revision"] != request.revision:
+                        raise HTTPException(409, "samsung_release_not_current_or_green")
+                    status, reason, updated = "accepted", "", time.time()
+                    if row["attempt_status"] in {"deployed", "up_to_date"} and row["installed_revision"] == request.revision:
+                        # The normal adapter has already verified the served SHA and readiness.
+                        status = "installed"
+                    elif row["attempt_status"] == "deploying":
+                        status = "running"
                 db.execute(
-                    "INSERT INTO panel_requests VALUES (?, ?, ?, '', ?)",
-                    (request.requestId, request.revision, status, time.time()),
+                    "INSERT INTO panel_requests VALUES (?, ?, ?, ?, ?)",
+                    (request.requestId, request.revision, status, reason, updated),
                 )
                 receipt = _receipt(db, request.requestId)
         return JSONResponse(receipt, status_code=202 if receipt["status"] in {"accepted", "running"} else 200,
