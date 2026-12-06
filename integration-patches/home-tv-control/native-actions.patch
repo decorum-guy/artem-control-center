@@ -1,5 +1,5 @@
 diff --git a/scripts/tv_executor.py b/scripts/tv_executor.py
-index 1653043..8a0d942 100644
+index 1653043..c2a1937 100644
 --- a/scripts/tv_executor.py
 +++ b/scripts/tv_executor.py
 @@ -1,4 +1,5 @@
@@ -22,7 +22,7 @@ index 1653043..8a0d942 100644
 
  KEYS = {
      "up": "DPAD_UP", "down": "DPAD_DOWN", "left": "DPAD_LEFT", "right": "DPAD_RIGHT",
-@@ -26,14 +28,98 @@ APPS = {
+@@ -26,14 +28,100 @@ APPS = {
                  "standard_launcher": True},
  }
  ACTIONS = {*KEYS, "screen-on", "screen-off", "open-app", "open-link", "saved",
@@ -58,6 +58,8 @@ index 1653043..8a0d942 100644
 +
 +
 +def active_media(output, *, check_completeness=False, pinned_identity=None):
++    # Windows adb shell can return CRLF even when Android emits LF.
++    output = output.replace("\r\n", "\n")
 +    defaults = MEDIA_DEFAULT.findall(output)
 +    stack_header = re.search(r"^ *Sessions Stack - have (\d+) sessions?:? *$", output, re.MULTILINE)
 +    if not stack_header:
@@ -123,7 +125,7 @@ index 1653043..8a0d942 100644
  def valid_url(value, app):
      if not isinstance(value, str) or not value or len(value) > 2048 or any(
          c.isspace() or ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value
-@@ -111,6 +197,15 @@ class Executor:
+@@ -111,6 +199,15 @@ class Executor:
      def __init__(self, tv, config):
          self.tv = tv
          self.command_lock = Lock()
@@ -139,7 +141,7 @@ index 1653043..8a0d942 100644
          self.state_lock = Lock()
          self.state = {"availability": "connecting"}
          self.checked = 0
-@@ -130,8 +225,16 @@ class Executor:
+@@ -130,8 +227,16 @@ class Executor:
                  raise ValueError("Saved links require a link-enabled app")
              valid_url(target["url"], target["app"])
 
@@ -156,7 +158,7 @@ index 1653043..8a0d942 100644
              if started >= self.checked:
                  before = (self.state.get("availability"), self.state.get("connection"))
                  after = (state.get("availability"), state.get("connection"))
-@@ -144,6 +247,18 @@ class Executor:
+@@ -144,6 +249,18 @@ class Executor:
          return self.tv.snapshot(payload=self.tv.guard_payload(self.addresses))
 
      def read_audio(self):
@@ -175,7 +177,7 @@ index 1653043..8a0d942 100644
          audio = self.tv.shell("dumpsys audio | grep -A8 '^- STREAM_MUSIC:' | head -9", timeout=5)
          volume = re.search(r"streamVolume:(\d+)", audio)
          mute = re.search(r"Muted: (true|false)", audio)
-@@ -155,8 +270,109 @@ class Executor:
+@@ -155,8 +272,109 @@ class Executor:
              state.update(minVolume=int(minimum[1]), maxVolume=int(maximum[1]))
          return state
 
@@ -286,7 +288,7 @@ index 1653043..8a0d942 100644
          try:
              self.tv.connect()
          except DeviceUnavailable:
-@@ -184,6 +400,10 @@ class Executor:
+@@ -184,6 +402,10 @@ class Executor:
              self.publish({**state, **self.read_audio()}, started)
          except OPERATION_ERRORS:
              LOG.warning("TV audio readback unavailable")
@@ -297,7 +299,7 @@ index 1653043..8a0d942 100644
 
      def maintain(self):
          try:
-@@ -266,7 +486,17 @@ class Executor:
+@@ -266,7 +488,17 @@ class Executor:
 
      def status(self):
          with self.state_lock:
@@ -316,7 +318,7 @@ index 1653043..8a0d942 100644
          policy_result = self.policy_result if state.get("boot") == self.boot and self.boot else "unknown"
          guard_result = (self.guard_result if state.get("boot") == self.boot and self.boot else "unknown")
          state = {**state, "maintenance": {
-@@ -277,7 +507,8 @@ class Executor:
+@@ -277,7 +509,8 @@ class Executor:
                   "settled": "not-needed"}.get(self.happ_launch, "unknown")
                  if state.get("boot") == self.boot and self.boot else "unknown",
          }}
@@ -326,7 +328,7 @@ index 1653043..8a0d942 100644
                  "apps": [{"id": k, "label": v["label"], "links": bool(v.get("links"))}
                                     for k, v in self.apps.items()],
                  "saved": [{"id": k, "label": v["label"]} for k, v in self.saved.items()],
-@@ -288,7 +519,9 @@ class Executor:
+@@ -288,7 +521,9 @@ class Executor:
              observed = self.read_audio()
              if action == "mute":
                  confirmed = before["muted"] is not None and observed["muted"] is not None and before["muted"] != observed["muted"]
@@ -337,7 +339,7 @@ index 1653043..8a0d942 100644
                  confirmed = observed["volume"] == target
              else:
                  old, new = before["volume"], observed["volume"]
-@@ -297,18 +530,54 @@ class Executor:
+@@ -297,18 +532,54 @@ class Executor:
                  with self.state_lock:
                      if self.state.get("availability") == "online":
                          self.state = {**self.state, **observed}
@@ -395,7 +397,7 @@ index 1653043..8a0d942 100644
 
          if vpn_ready():
              return 200, {"outcome": "vpn-already-connected"}
-@@ -330,13 +599,195 @@ class Executor:
+@@ -330,13 +601,195 @@ class Executor:
              time.sleep(0.65)
          return 502, {"outcome": "unconfirmed"}
 
@@ -592,7 +594,7 @@ index 1653043..8a0d942 100644
          keys = request.get("keys")
          target_volume = request.get("volume")
          if action == "navigate" and (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_NAVIGATION_KEYS or
-@@ -344,6 +795,21 @@ class Executor:
+@@ -344,6 +797,21 @@ class Executor:
              raise ValueError("Invalid TV navigation keys")
          if action == "volume-set" and (type(target_volume) is not int or not 0 <= target_volume <= 1000):
              raise ValueError("Invalid volume")
@@ -614,7 +616,7 @@ index 1653043..8a0d942 100644
          if not self.command_lock.acquire(blocking=False):
              return 409, {"outcome": "busy"}
          dispatched = False
-@@ -354,15 +820,17 @@ class Executor:
+@@ -354,15 +822,17 @@ class Executor:
                      raise ValueError("Unknown app or saved action")
                  app = self.apps[target["app"]]
                  url = None
@@ -634,7 +636,7 @@ index 1653043..8a0d942 100644
              if action in {"open-app", "open-link", "saved"} and target["app"] == "vk-video":
                  packages = self.tv.shell("cmd package list packages -U --user 0 " + app["package"], timeout=4)
                  uid = re.search(r"(?m)^package:" + re.escape(app["package"]) + r" uid:([0-9]+)$", packages)
-@@ -380,11 +848,26 @@ class Executor:
+@@ -380,11 +850,26 @@ class Executor:
                      return 502, {"outcome": "unconfirmed"}
                  if not before["minVolume"] <= target_volume <= before["maxVolume"]:
                      raise ValueError("Volume outside the device range")
@@ -662,7 +664,7 @@ index 1653043..8a0d942 100644
                  if before["volume"] != target_volume:
                      self.tv.shell(f"cmd media_session volume --stream 3 --set {target_volume}", timeout=6)
                  return self.confirm_audio(action, before, target_volume)
-@@ -395,15 +878,10 @@ class Executor:
+@@ -395,15 +880,10 @@ class Executor:
                  if action in AUDIO:
                      return self.confirm_audio(action, before) if before else (502, {"outcome": "unconfirmed"})
                  return 200, {"outcome": "sent"}
@@ -681,7 +683,7 @@ index 1653043..8a0d942 100644
              if url:
                  command = "am start -W -a android.intent.action.VIEW -d " + shlex.quote(url)
              else:
-@@ -451,6 +929,8 @@ def serve(executor, port, token):
+@@ -451,6 +931,8 @@ def serve(executor, port, token):
              if self.authorized():
                  if self.path == "/v1/tv/status":
                      self.respond(200, executor.status())
@@ -690,7 +692,7 @@ index 1653043..8a0d942 100644
                  else:
                      self.respond(404, {"outcome": "unknown"})
 
-@@ -466,8 +946,9 @@ def serve(executor, port, token):
+@@ -466,8 +948,9 @@ def serve(executor, port, token):
                      raise ValueError("Invalid TV request length")
                  self.connection.settimeout(4)
                  data = json.loads(self.rfile.read(length))
