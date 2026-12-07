@@ -19,9 +19,9 @@ TOKEN = "fixture-" + "x" * 40
 CONFIG = {"targets": [{"id": "panel", "enabled": True}]}
 
 
-def client(path):
+def client(path, served_revision=SHA):
     app = FastAPI()
-    app.include_router(build_samsung_update_router(path, TOKEN))
+    app.include_router(build_samsung_update_router(path, TOKEN, served_revision=served_revision))
     return TestClient(app, headers={"Authorization": "Bearer " + TOKEN})
 
 
@@ -78,6 +78,31 @@ def test_api_acceptance_preserves_exact_target_and_durable_id(tmp_path):
     worker.reconcile(CONFIG, worker.State(tmp_path), GitHub(), deploy)
     assert os_calls == [("panel", SHA)]
     assert receipt(api)["status"] == "installed"
+
+
+def test_current_installed_release_survives_old_ci_observation(tmp_path):
+    state = worker.State(tmp_path)
+    worker.reconcile(CONFIG, state, GitHub(), lambda *_: {"status": "deployed", "revision": SHA})
+    with state.connect() as db:
+        db.execute("UPDATE ci_observations SET observed=0")
+    worker.reconcile(CONFIG, state, GitHub(), lambda *_: pytest.fail("Repeated install"))
+
+    wrong_build = client(state.path, served_revision=NEXT)
+    assert wrong_build.get(API_PATH + "/release").json() == {"status": "unavailable"}
+    assert request_install(wrong_build).status_code == 409
+
+    api = client(state.path)
+    release = api.get(API_PATH + "/release").json()
+    assert release["status"] == "green"
+    assert release["revision"] == release["installedRevision"] == SHA
+    response = request_install(api)
+    assert response.status_code == 200
+    assert response.json()["status"] == "installed"
+    assert receipt(api) == response.json()
+    with state.connect() as db:
+        db.execute("UPDATE targets SET updated=0 WHERE id='panel'")
+    assert api.get(API_PATH + "/release").json() == {"status": "unavailable"}
+    assert receipt(api) == response.json()
 
 
 @pytest.mark.parametrize(("github", "reason"), [

@@ -17,6 +17,7 @@ ID_PATTERN = r"^samsung-[0-9a-f]{40}$"
 SHA_PATTERN = r"^[0-9a-f]{40}$"
 RECEIPT_COLUMNS = "request_id AS requestId, revision, status, reason, updated AS updatedAt"
 OBSERVATION_MAX_AGE = 600
+VERIFIED_ATTEMPTS = {"deployed", "up_to_date"}
 FAILED_ATTEMPT_RECEIPTS = {
     "rolled_back": ("rollback", "deployment_not_completed"),
     "failed_healthy": ("rejected", "deployment_not_completed"),
@@ -54,19 +55,32 @@ def _receipt(db, request_id):
     return dict(row) if row is not None else None
 
 
-def _candidate(db):
+def _candidate(db, served_revision):
     row = db.execute(
-        "SELECT c.revision, c.observed, a.status AS attempt_status, s.installed_revision, s.status AS target_status "
+        "SELECT c.revision, c.observed, a.status AS attempt_status, s.installed_revision, "
+        "s.status AS target_status, s.updated AS target_updated "
         "FROM ci_observations c JOIN targets s ON s.id=c.target AND s.revision=c.revision "
         "LEFT JOIN attempts a ON a.target=s.id AND a.revision=c.revision "
         "WHERE c.target='panel' AND c.status='green' AND s.status NOT IN ('disabled', 'uncertain', 'blocked')"
     ).fetchone()
-    if row is None or not 0 <= time.time() - row["observed"] <= OBSERVATION_MAX_AGE:
+    if row is None:
         return None
-    return row
+    observed = row["observed"]
+    if row["attempt_status"] in VERIFIED_ATTEMPTS:
+        if row["installed_revision"] != row["revision"] or (
+            served_revision is not None and served_revision != row["revision"]
+        ):
+            return None
+        # A successful revision is never sent back to the installer. The worker
+        # refreshes last_verified only after observing that SHA on current main.
+        if row["target_status"] == "last_verified":
+            observed = row["target_updated"]
+    if not 0 <= time.time() - observed <= OBSERVATION_MAX_AGE:
+        return None
+    return dict(row, observed=observed)
 
 
-def build_samsung_update_router(path: Path, token: str) -> APIRouter:
+def build_samsung_update_router(path: Path, token: str, *, served_revision: str | None = None) -> APIRouter:
     token_bytes = token.encode("ascii")
 
     def require_token(authorization: str = Header(default="")):
@@ -79,7 +93,7 @@ def build_samsung_update_router(path: Path, token: str) -> APIRouter:
     @router.get("/release")
     def release():
         with _connect(path) as db:
-            row = _candidate(db)
+            row = _candidate(db, served_revision)
             result = {"status": "unavailable"}
             if row is not None and row["attempt_status"] not in FAILED_ATTEMPT_RECEIPTS:
                 result = {
@@ -104,12 +118,11 @@ def build_samsung_update_router(path: Path, token: str) -> APIRouter:
                     status, reason = FAILED_ATTEMPT_RECEIPTS[attempt["status"]]
                     updated = attempt["updated"]
                 else:
-                    row = _candidate(db)
+                    row = _candidate(db, served_revision)
                     if row is None or row["revision"] != request.revision:
                         raise HTTPException(409, "samsung_release_not_current_or_green")
                     status, reason, updated = "accepted", "", time.time()
-                    if row["attempt_status"] in {"deployed", "up_to_date"} and row["installed_revision"] == request.revision:
-                        # The normal adapter has already verified the served SHA and readiness.
+                    if row["attempt_status"] in VERIFIED_ATTEMPTS:
                         status = "installed"
                     elif row["attempt_status"] == "deploying":
                         status = "running"
@@ -145,4 +158,4 @@ def add_samsung_update_routes(app):
     if not 32 <= len(token) <= 512 or any(char.isspace() for char in token):
         raise ValueError("Samsung update token file is invalid")
     db = Path(os.environ["LOCALAPPDATA"]) / "ArtemControlCenterAutoDeploy" / "state.sqlite3"
-    app.include_router(build_samsung_update_router(db, token))
+    app.include_router(build_samsung_update_router(db, token, served_revision=os.environ.get("PANEL_AGENT_BUILD_REVISION", "")))
