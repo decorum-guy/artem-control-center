@@ -275,6 +275,37 @@ class NativeExecutorHttpTests(unittest.TestCase):
                         self.assertEqual(self.post(action=action)[0], 200)
                         self.assertEqual(self.tv.effects, [])
 
+    def test_windows_adb_line_endings_preserve_playback_receipts(self):
+        self.tv.playback = 3
+        original_shell = self.tv.shell
+
+        def windows_adb(command, *, timeout):
+            output = original_shell(command, timeout=timeout)
+            if "dumpsys media_session" in command:
+                return "\r\n".join(output.splitlines())
+            return output
+
+        with patch.object(self.tv, "shell", windows_adb):
+            self.executor.refresh()
+            for index, (action, paused, acceptance) in enumerate((
+                ("media-pause", True, 202),
+                ("media-pause", True, 200),
+                ("media-play", False, 202),
+                ("media-play", False, 200),
+            ), start=1):
+                key = f"{index:032x}"
+                self.assertEqual(self.post(action=action, request_id=key)[0], acceptance)
+                deadline = monotonic() + EXECUTOR.TARGET_READBACK + 1
+                code, receipt = self.receipt(key)
+                while receipt["outcome"] == "running" and monotonic() < deadline:
+                    sleep(0.01)
+                    code, receipt = self.receipt(key)
+                self.assertEqual((code, receipt["outcome"]), (200, "confirmed"))
+                self.assertIs(receipt["observed"], paused)
+
+        self.assertEqual([effect for effect in self.tv.effects if "media_session dispatch" in effect],
+                         ["cmd media_session dispatch pause", "cmd media_session dispatch play"])
+
     def test_target_receipt_is_private_and_bound_to_the_id_and_boolean(self):
         self.executor.refresh()
         key = "a" * 32
