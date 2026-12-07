@@ -1,6 +1,22 @@
 # Roadmap
 
-## Текущий этап: локальное развёртывание MCP и приёмка · 04.12.2026
+## Завершение текущего этапа · 07.12.2026
+
+Владелец ограничил завершение этапа публикацией документации и штатной установкой её ревизии. Новая разработка остановлена. [Передача #427](https://github.com/decorum-guy/artem-control-center/pull/427)
+
+### Выпущено
+
+- Worker и API квитанций Samsung #423, шлюз MCP #49 с подтверждённым чтением из веб-ChatGPT. Кодовая база `5b511afd0d88171a7ebb9585905b93244ae71834` получила `success / updated` при плановой установке. [Версии, CI и откат](acceptance/CLOUD_MCP_UPDATER_2026_12_07.md)
+- TV Executor #426 установлен отдельно. Четыре квитанции подтверждены независимым чтением Android, [#411](https://github.com/decorum-guy/artem-control-center/issues/411) закрыта.
+- В живом музыкальном каталоге подтверждена смена между двумя вариантами и восстановлена исходная связь. Наблюдение Bluetooth завершено по [#412](https://github.com/decorum-guy/artem-control-center/issues/412).
+
+### Отложено
+
+- Todoist через Алису [#384](https://github.com/decorum-guy/artem-control-center/issues/384) и [#385](https://github.com/decorum-guy/artem-control-center/issues/385), аудиопредпрослушивание каждого кандидата без видео [#389](https://github.com/decorum-guy/artem-control-center/issues/389), внешние журналы Яндекса/Yaha [#405](https://github.com/decorum-guy/artem-control-center/issues/405).
+- Подключение `samsung:install` и сквозная квитанция установки из ChatGPT.
+- Непройденная очная приёмка владельца сохранена в [передаче](HANDOFF_TO_CHATGPT.md#завершение-текущего-этапа--07122026).
+
+## Предыдущий этап: локальное развёртывание MCP и приёмка · 04.12.2026
 
 Основное поручение: [LOCAL_PLUGIN_DEPLOY_PANEL_ACCEPTANCE_2026_12_04.md](prompts/LOCAL_PLUGIN_DEPLOY_PANEL_ACCEPTANCE_2026_12_04.md).
 
