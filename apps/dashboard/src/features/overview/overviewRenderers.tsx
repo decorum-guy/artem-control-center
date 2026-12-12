@@ -1,5 +1,5 @@
 import { TelevisionWidget } from "../tv/TvRemote";
-import { serviceNeedsAttention } from "../../problemModel";
+import { attentionSummary, serviceNeedsAttention } from "../../problemModel";
 import type { ReactNode } from "react";
 import type { ServiceSnapshot } from "@artem/contracts";
 import { useConnectivityActions } from "../../ConnectivityActions";
@@ -190,10 +190,10 @@ function OverviewHealthWidget(runtime: OverviewRuntimeContext): ReactNode {
   const connectivityDegraded = !liveService(homeAssistant) || !liveService(alice);
   const backup = backups[0];
   const backupCopy = !backup || backup.health === "offline" || backup.source === "unavailable"
-    ? "Backup · источник недоступен"
+    ? "Копии недоступны"
     : backup.presentation?.freshnessLabel
-      ? `Backup · ${backup.presentation.freshnessLabel}`
-      : "Backup · свежесть не указана";
+      ? `Копии · ${backup.presentation.freshnessLabel}`
+      : "Копии · дата неизвестна";
   const recoveryAvailable = Boolean(connectivity.available && connectivity.availability?.allowed);
   const recoveryState = connectivity.pending
     ? "pending"
@@ -210,13 +210,12 @@ function OverviewHealthWidget(runtime: OverviewRuntimeContext): ReactNode {
       <header className="overview-v2-real-widget__header">
         <span className="overview-v2-real-widget__icon" aria-hidden="true"><Icon name="services" /></span>
         <div className="overview-v2-real-widget__heading">
-          <h2>Сервисы и backup</h2>
+          <h2>Сервисы и копии</h2>
         </div>
       </header>
       <div className="overview-health-widget__aggregate">
-        {attention.length
-          ? `${healthyCount} в норме · ${attention.length} требуют внимания`
-          : `${healthyCount} в норме`}
+        {catalog.length ? `${healthyCount} в норме` : "Нет данных о сервисах"}
+        {attention.length > 0 && <span> · {attentionSummary(attention.length)}</span>}
       </div>
       {incident && (
         <p className="overview-health-widget__incident">

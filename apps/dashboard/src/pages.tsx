@@ -1,4 +1,4 @@
-import { serviceNeedsAttention } from "./problemModel";
+import { attentionSummary, serviceNeedsAttention } from "./problemModel";
 import { SelectField } from "./ui/SelectField";
 import { EmptyState } from "./ui/States";
 import { v3VisualSkinEnabled } from "./visualShellConfig";
@@ -178,7 +178,7 @@ export function OverviewPage({ snapshot, onNavigate, onCoffeeAction, coffeeActio
           <header className="section-heading">
             <div>
               <p className="section-kicker">Сервисы</p>
-              <h2>{healthyServices} работают{attentionServices.length ? ` · ${attentionServices.length} требуют внимания` : ""}</h2>
+              <h2>{healthyServices} работают{attentionServices.length ? ` · ${attentionSummary(attentionServices.length)}` : ""}</h2>
             </div>
             <button type="button" onClick={() => onNavigate("/services")}>Каталог</button>
           </header>
@@ -314,7 +314,7 @@ export function ServicesPage({ snapshot }: PageProps) {
       />
       <div className="service-summary-line">
         <span>{catalog.filter((service) => service.health === "healthy").length} работают</span>
-        <span>{catalog.filter(serviceNeedsAttention).length} требуют внимания</span>
+        <span>{attentionSummary(catalog.filter(serviceNeedsAttention).length)}</span>
         <span>{catalog.length} всего</span>
       </div>
 

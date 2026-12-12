@@ -89,14 +89,14 @@ test.describe("#106 shared operational section header", () => {
     await expectContained(homeHeader);
     await expectNoDocumentOverflow(page);
 
-    await page.unroute("**/api/v1/snapshot**");
+    await page.unrouteAll({ behavior: "wait" });
     await installSnapshotMock(page, allHealthy);
     await page.goto("/services");
-    const servicesHeader = page.getByTestId("services-attention-zone").locator("[data-section-header]");
+    const servicesHeader = page.getByTestId("services-healthy-groups").locator("[data-section-header]");
     await expect(servicesHeader).toBeVisible();
-    await expect(servicesHeader.locator(".section-kicker")).toHaveText("Операционная зона");
-    await expect(servicesHeader.locator("h2")).toHaveText("Сервисные состояния");
-    await expect(servicesHeader.locator(":scope > span")).toHaveText("Нет открытых состояний");
+    await expect(servicesHeader.locator(".section-kicker")).toHaveText("Каталог");
+    await expect(servicesHeader.locator("h2")).toHaveText("Все сервисы");
+    await expect(servicesHeader.getByRole("button")).toHaveText("Раскрыть все");
     await expect(servicesHeader.locator("h2")).toHaveCount(1);
     await expectContained(servicesHeader);
     await expectNoDocumentOverflow(page);
@@ -111,13 +111,14 @@ test.describe("#106 shared operational section header", () => {
     await expectContained(homeHeader);
     await expectNoDocumentOverflow(page);
 
-    await page.unroute("**/api/v1/snapshot**");
+    await page.unrouteAll({ behavior: "wait" });
     await installSnapshotMock(page, withAttention);
     await page.goto("/services");
-    const servicesHeader = page.getByTestId("services-attention-zone").locator("[data-section-header]");
+    const servicesHeader = page.getByTestId("services-healthy-groups").locator("[data-section-header]");
     await expect(servicesHeader).toBeVisible();
-    await expect(servicesHeader.locator("h2")).toHaveText("Сначала проверьте эти сервисы");
-    await expect(servicesHeader.locator(":scope > span")).toHaveText("1 требуют внимания");
+    await expect(page.getByTestId("services-attention-summary")).toContainText("Требуют внимания · 1");
+    await expect(servicesHeader.locator("h2")).toHaveText("Остальные сервисы");
+    await expect(servicesHeader.getByRole("button")).toHaveText("Раскрыть все");
     await expect(servicesHeader.locator("h2")).toHaveCount(1);
     await expectContained(servicesHeader);
     await expectNoDocumentOverflow(page);

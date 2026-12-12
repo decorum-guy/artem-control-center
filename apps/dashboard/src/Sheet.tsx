@@ -101,12 +101,26 @@ function makeBackgroundInert(): () => void {
     };
 }
 
+// Every portal is a sibling of .app. When a picker is opened from a sheet,
+// its parent must also leave the tab order and accessibility tree.
+function syncOverlayStack(): void {
+  const surfaces = Array.from(document.querySelectorAll<HTMLElement>(".cc-overlay"));
+  const top = surfaces.at(-1);
+  for (const surface of surfaces) {
+    surface.inert = surface !== top;
+    if (surface === top) surface.removeAttribute("aria-hidden");
+    else surface.setAttribute("aria-hidden", "true");
+  }
+}
+
 function useBackgroundInert(): void {
   useEffect(() => {
     if (inertOverlayCount === 0) restoreBackground = makeBackgroundInert();
     inertOverlayCount += 1;
+    syncOverlayStack();
     return () => {
       inertOverlayCount -= 1;
+      syncOverlayStack();
       if (inertOverlayCount === 0) {
         restoreBackground?.();
         restoreBackground = undefined;
@@ -154,6 +168,7 @@ function OverlayFrame({
   const bodyRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const backdropPointer = useRef<number | null>(null);
   const onCloseRef = useRef(onClose);
   const canCloseRef = useRef(canClose);
   const titleId = `${testId ?? "cc-overlay"}-${useId().replace(/:/g, "")}-title`;
@@ -309,11 +324,23 @@ function OverlayFrame({
       className={`cc-overlay-backdrop cc-overlay-backdrop--${variant}`}
       data-testid={testId ? `${testId}-backdrop` : undefined}
       onKeyDown={handleKeyDown}
+      onPointerDownCapture={(event) => {
+        // A drag across the edge also generates a click on the common ancestor.
+        backdropPointer.current = event.target === event.currentTarget ? event.pointerId : null;
+      }}
+      onPointerUpCapture={(event) => {
+        if (event.target !== event.currentTarget || event.pointerId !== backdropPointer.current) {
+          backdropPointer.current = null;
+        }
+      }}
+      onPointerCancelCapture={() => { backdropPointer.current = null; }}
       onClick={(event) => {
         // Keep the portal mounted through pointerup/click. Closing on pointerdown
         // lets the browser retarget the remainder of the same gesture to newly
         // exposed background content.
-        if (closeOnBackdrop && event.target === event.currentTarget) requestClose();
+        const directClick = event.detail === 0 || backdropPointer.current !== null;
+        backdropPointer.current = null;
+        if (closeOnBackdrop && directClick && event.target === event.currentTarget) requestClose();
       }}
     >
       <section

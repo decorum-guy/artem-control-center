@@ -3,6 +3,11 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 test.skip(process.env.VITE_V2_VISUAL_SHELL !== "true" || process.env.VITE_OVERVIEW_V2_ENABLED !== "true"
   || process.env.VITE_V3_VISUAL_SKIN !== "true", "Samsung V3 controls");
 
+// A background snapshot may still be in route.fetch when the last assertion finishes.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 async function heldActions(page: Page, kind: "station" | "home-assistant", ids: string[]) {
   const path = `**/api/v1/actions/${kind}`;
   const actions = Object.fromEntries(ids.map(id => [id, { capability: id, allowed: true, availability: "allowed",

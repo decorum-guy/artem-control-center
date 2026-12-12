@@ -74,6 +74,9 @@ async function expectNoOverflow(page: Page) {
 }
 
 async function expectGeometry(summary: Locator, hasEyebrow: boolean) {
+  await expect(summary).toBeVisible();
+  // During the entrance transform Chromium can report 83.99998 for an 84px row.
+  await expect(summary.page().locator('html[data-skin="v3"] [data-route-transition="enter"]')).toHaveCount(0);
   const metrics = await summary.evaluate((element) => {
     const rect = (node: Element | null) => {
       if (!node) throw new Error("Expected summary child");
@@ -106,14 +109,14 @@ test.describe("#106 shared operational status summary", () => {
     const summary = page.getByTestId("services-attention-summary");
     await expect(summary).toHaveAttribute("data-operational-status-summary", "true");
     await expect(summary).toContainText("Всё в норме");
-    await expect(summary).toContainText("5 в норме · 0 деградировали или устарели · 0 недоступны");
+    await expect(summary).toContainText("Всего 5 сервисов");
     await expectGeometry(summary, false);
 
-    await page.unroute("**/api/v1/snapshot**");
+    await page.unrouteAll({ behavior: "wait" });
     await installSnapshotMock(page, withServiceAttention);
     await page.goto("/services");
     await expect(summary).toContainText("Требуют внимания · 1");
-    await expect(summary).toContainText("4 в норме · 0 деградировали или устарели · 1 недоступны");
+    await expect(summary.locator(".services-counts > span")).toHaveText(["В норме 4", "Нет связи 1"]);
     await expect(summary).toHaveClass(/v2-operational-status-summary--attention/);
   });
 

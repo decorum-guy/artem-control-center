@@ -1,20 +1,22 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
+import { Icon } from "../../icons";
 
 export function CollapsibleGroup({
   label,
-  count,
+  detail,
   children,
-  defaultOpen = false,
+  open,
+  onToggle,
   testId
 }: {
   label: string;
-  count: number;
+  detail: string;
   children: ReactNode;
-  defaultOpen?: boolean;
+  open: boolean;
+  onToggle: () => void;
   testId?: string;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const bodyId = `${useId().replace(/:/g, "")}-body`;
+  const bodyId = useId();
   return (
     <section className={`collapsible-group${open ? " collapsible-group--open" : ""}`} data-testid={testId}>
       <button
@@ -22,15 +24,15 @@ export function CollapsibleGroup({
         className="collapsible-group__summary"
         aria-expanded={open}
         aria-controls={bodyId}
-        onClick={() => setOpen((current) => !current)}
+        onClick={onToggle}
       >
         <span className="collapsible-group__copy">
           <strong>{label}</strong>
-          <span>{count} {count === 1 ? "сервис" : "сервиса"} в норме</span>
+          <span>{detail}</span>
         </span>
-        <span className="collapsible-group__disclosure" aria-hidden="true">{open ? "−" : "+"}</span>
+        <span className="collapsible-group__disclosure" aria-hidden="true"><Icon name="chevron-down" /></span>
       </button>
-      {open && <div id={bodyId} className="collapsible-group__body">{children}</div>}
+      <div id={bodyId} className="collapsible-group__body" hidden={!open}>{open && children}</div>
     </section>
   );
 }

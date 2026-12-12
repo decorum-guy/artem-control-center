@@ -11,7 +11,7 @@ import { StatusText } from "./ShellPrimitives";
 import { v2VisualShellEnabled, v3VisualSkinEnabled } from "./visualShellConfig";
 import { planningModuleForRoute, planningNavigationModules } from "./planningModuleRegistry";
 import { InteractionLockControl, InteractionLockStatus } from "./InteractionLock";
-import { problemTone } from "./problemModel";
+import { attentionSummary, problemTone } from "./problemModel";
 import { useInterfaceCopy } from "./interfaceCopy";
 import { diagnosticsOverview, useDiagnosticsReport } from "./diagnosticsClient";
 import type { InterfaceCopyField } from "@artem/contracts";
@@ -211,7 +211,7 @@ function LegacyProductShell({
               onClick={() => onNavigate("/system")}
             >
               <i aria-hidden="true" />
-              {checking ? "Проверяем состояние" : attentionCount ? `${attentionCount} требуют внимания` : diagnostics.status === "unavailable" ? "Диагностика недоступна" : "Системы в норме"}
+              {checking ? "Проверяем состояние" : attentionCount ? attentionSummary(attentionCount) : diagnostics.status === "unavailable" ? "Диагностика недоступна" : "Системы в норме"}
             </button>
             <button
               className="settings-shortcut"
@@ -281,7 +281,7 @@ function V2AccessHeaderStatus({ onOpen }: { onOpen: () => void }) {
     ? accessStatusLabel(status)
     : available
       ? "Проверяем доступ…"
-      : "Доступ недоступен";
+      : "Доступ не определён";
   const tone = status?.temporaryFull ? "warning" : "neutral";
   const short = status ? { read_only: "Чтение", standard: "Обычный", full: "Полный" }[status.effectiveProfile]
     : available ? "Проверка" : "Недоступен";
@@ -385,7 +385,7 @@ function V2ProductShell({
   const systemLabel = checking
     ? "Проверяем состояние"
     : attentionCount
-    ? `${attentionCount} требуют внимания`
+    ? attentionSummary(attentionCount)
     : diagnostics.status === "unavailable" ? "Диагностика недоступна" : "Системы в норме";
 
   const systemTone = attentionCount ? problemTone(attention[0].state) : !checking && (diagnostics.status === "ready" || diagnostics.status === "refreshing") ? "success" : "neutral";
@@ -403,7 +403,7 @@ function V2ProductShell({
           <span className="v2-brand__mark" aria-hidden="true">{v3VisualSkinEnabled ? <Emblem /> : "ACC"}</span>
           <span className="v2-brand__copy">
             <strong>Artem</strong>
-            <span>Control Center</span>
+            <span>{v3VisualSkinEnabled ? "Все разделы" : "Control Center"}</span>
           </span>
           {v3VisualSkinEnabled && <Icon name="chevron-down" size={14} />}
         </Brand>
@@ -521,9 +521,8 @@ function V2ProductShell({
           className="portrait-navigation-sheet"
           onClose={() => setNavigationOpen(false)}
           restoreFocusRef={navigationOpenerRef}
-          footer={
-            // Keep the close target inside the modal focus trap while placing it
-            // at the same bottom-right screen location as the opening trigger.
+          // Only portrait has the matching floating trigger in the bottom corner.
+          footer={portrait ? (
             <button
               type="button"
               className="portrait-floating-navigation-close"
@@ -535,10 +534,10 @@ function V2ProductShell({
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             </button>
-          }
+          ) : undefined}
         >
           <nav className="portrait-navigation-list" aria-label="Все разделы панели">
-            {[...v2PrimaryNavigation, ...v2PlanningNavigation, { path: "/backups" as const, copyKey: "navigation.backups" as const, icon: "system" as const }, { path: "/apps" as const, copyKey: "navigation.apps" as const, icon: "services" as const }, ...v2SecondaryNavigation].map((item) => <V2NavigationLink key={item.path} path={item.path} label={copy(item.copyKey)} icon={item.icon} current={route} onNavigate={(target) => { setNavigationOpen(false); onNavigate(target); }} />)}
+            {[...v2PrimaryNavigation, ...v2PlanningNavigation, { path: "/backups" as const, copyKey: "navigation.backups" as const, icon: "archive" as const }, { path: "/apps" as const, copyKey: "navigation.apps" as const, icon: "apps" as const }, ...v2SecondaryNavigation].map((item) => <V2NavigationLink key={item.path} path={item.path} label={copy(item.copyKey)} icon={item.icon} current={route} onNavigate={(target) => { setNavigationOpen(false); onNavigate(target); }} />)}
           </nav>
         </Sheet>
       )}

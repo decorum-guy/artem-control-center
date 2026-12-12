@@ -25,7 +25,6 @@ export function HealthRow({
   service: ServiceSnapshot;
   onDetails: () => void;
 }) {
-  const freshness = service.presentation?.freshnessLabel;
   return (
     <div
       className={`health-row health-row--${service.health}`}
@@ -38,13 +37,13 @@ export function HealthRow({
         <StatusText label={healthLabel(service.health)} tone={healthTone(service.health)} />
       </div>
       <div className="health-row__summary">
-        <span>{freshness ?? service.summary}</span>
-        {freshness && <span>{service.summary}</span>}
+        <span>{service.summary}</span>
       </div>
       <button
         type="button"
         className="health-row__details"
         aria-label={`Подробнее: ${service.title}`}
+        aria-haspopup="dialog"
         onClick={onDetails}
       >
         Подробнее

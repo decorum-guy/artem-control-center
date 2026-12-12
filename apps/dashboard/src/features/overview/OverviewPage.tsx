@@ -1,9 +1,9 @@
 import { PageHeader } from "../../ui/PageHeader";
-import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject, type ReactNode } from "react";
 import type { CoffeeDelayedStartRecord, DashboardSnapshot, OverviewLayoutDocument, ServiceSnapshot } from "@artem/contracts";
 import type { ShellNavigationTarget } from "../../Shell";
 import { useNoticeCenter } from "../../NoticeCenter";
-import { DashboardGrid } from "./DashboardGrid";
+import { DashboardGrid, OverviewWidgetLinks } from "./DashboardGrid";
 import { EditToolbar } from "./EditToolbar";
 import { WidgetAppearanceSheet } from "./WidgetAppearanceSheet";
 import { WidgetPicker } from "./WidgetPicker";
@@ -11,7 +11,7 @@ import { overviewEditorEnabled, overviewV2Enabled } from "../../overviewConfig";
 import { getOverviewLayout, OverviewLayoutApiError, readBackOverviewLayout, saveOverviewLayout } from "./overviewLayoutApi";
 import { overviewFoundationLayout, overviewFixtureModeFromLocation } from "./overviewFixture";
 import { overviewEditorDirty, overviewEditorReducer, createOverviewEditorState, makeShippedOverviewDocument, overviewItemsEqual } from "./overviewEditorReducer";
-import { validateOverviewLayout } from "./layoutValidation";
+import { projectOverviewLayout, validateOverviewLayout } from "./layoutValidation";
 import { useInteractionLock } from "../../InteractionLock";
 import { useInterfaceCopy } from "../../interfaceCopy";
 import { coffeeEditorPreviewPresentation, type CoffeeEditorPreviewStage } from "../../coffee";
@@ -19,6 +19,27 @@ import "./overviewEditor.css";
 import { usePortraitViewport } from "../../viewportLayout";
 import { useAccess } from "../../AccessControls";
 import type { OverviewLayoutProfile } from "./overviewLayoutApi";
+
+function useMeasuredWidth(elementRef: RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(1064);
+
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (!element) return undefined;
+
+    const update = () => setWidth(Math.max(0, element.clientWidth));
+    update();
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(update);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [elementRef]);
+
+  return width;
+}
 
 export function OverviewV2Page({
   snapshot,
@@ -101,6 +122,9 @@ export function OverviewV2Page({
   const canWrite = overviewV2Enabled && overviewEditorEnabled && layoutAvailable && editor.canonical.writesEnabled === true && (profile !== "portrait" || accessStatus?.capabilities["overview.layout.edit"]?.allowed === true);
   const canEnterEdit = canWrite && !layoutLoading;
   const visibleItems = editMode ? editor.draft : editor.canonical.items;
+  const pageRef = useRef<HTMLDivElement>(null);
+  const width = useMeasuredWidth(pageRef);
+  const projection = useMemo(() => projectOverviewLayout(visibleItems, width, portrait), [visibleItems, width, portrait]);
   const appearanceItem = appearanceInstanceId
     ? editor.draft.find((item) => item.instanceId === appearanceInstanceId) ?? null
     : null;
@@ -312,13 +336,14 @@ export function OverviewV2Page({
         <h1>{copy("page.overview.title")}</h1>
         {copy("page.overview.subtitle") && <p>{copy("page.overview.subtitle")}</p>}
       </div>
+      {!layoutLoading && profile === requestedProfile && <OverviewWidgetLinks projection={projection} width={width} />}
     </PageHeader>
   );
 
   return (
-    <div className={`overview-v2-page${editMode ? " overview-v2-page--editing" : ""}`} data-testid="route-overview-v2" data-snapshot-mode={snapshot.mode} data-editor-mode={editor.mode} data-layout-profile={profile}>
+    <div ref={pageRef} className={`overview-v2-page${editMode ? " overview-v2-page--editing" : ""}`} data-testid="route-overview-v2" data-snapshot-mode={snapshot.mode} data-editor-mode={editor.mode} data-layout-profile={profile}>
       {toolbar}
-      {(portrait || editMode && profile === "portrait") && <p className="overview-profile-label" role="status">{profile === "portrait" ? "Портретная раскладка" : "Альбомная раскладка"}{editMode && profile !== requestedProfile ? " · Завершите редактирование этой раскладки перед переключением" : ""}</p>}
+      {editMode && (portrait || profile === "portrait") && <p className="overview-profile-label" role="status">{profile === "portrait" ? "Портретная раскладка" : "Альбомная раскладка"}{profile !== requestedProfile ? " · Завершите редактирование этой раскладки перед переключением" : ""}</p>}
       {announcement && <p className="overview-edit-announcement" aria-live="polite">{announcement}</p>}
       {editor.canonical.warnings && editor.canonical.warnings.length > 0 && !editMode && (
         <p className="overview-v2-layout-warning" data-testid="overview-layout-warning">Показана восстановленная версия панели.</p>
@@ -332,7 +357,7 @@ export function OverviewV2Page({
         </section>
       )}
       <DashboardGrid
-        items={visibleItems}
+        projection={projection}
         runtime={runtime}
         editMode={editMode}
         selectedInstanceId={editor.selectedInstanceId}

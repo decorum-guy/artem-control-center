@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DashboardSnapshot, DiagnosticsReport, PlanningHealthIssue } from "@artem/contracts";
 import { emptyPlanningFixture, planningFixtures } from "./planningFixtures";
 import {
+  attentionSummary,
   copyDiagnosticsText,
   currentProblemsForSnapshot,
   diagnosticsFallbackCopyText,
@@ -10,6 +11,13 @@ import {
   problemOwnerTitle,
   problemTechnicalEvidenceText
 } from "./problemModel";
+
+it.each([
+  [1, "1 требует внимания"], [2, "2 требуют внимания"], [11, "11 требуют внимания"],
+  [21, "21 требует внимания"], [111, "111 требуют внимания"]
+] as const)("inflects the attention count %i", (count, label) => {
+  expect(attentionSummary(count)).toBe(label);
+});
 
 function snapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnapshot {
   return {

@@ -8,6 +8,11 @@ import type {
 } from "@artem/contracts";
 import type { StatusTone } from "./ShellPrimitives";
 
+export function attentionSummary(count: number): string {
+  const singular = count % 10 === 1 && count % 100 !== 11;
+  return `${count} ${singular ? "требует" : "требуют"} внимания`;
+}
+
 export const diagnosticsFallbackCopyText = "Буфер обмена недоступен. Выделите отчёт и скопируйте его вручную.";
 
 const serviceLabels: Record<string, string> = {

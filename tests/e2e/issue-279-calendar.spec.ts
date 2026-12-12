@@ -136,6 +136,28 @@ test.beforeEach(async ({ page, request }) => {
 // Fixture requests can still be in flight when a fast scenario closes the page.
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
 
+test("overlapping and short events leave room for their time, source and status", async ({ page }) => {
+  const { events } = await fixture(page);
+  events[0].title = "Первая пересекающаяся встреча в редакции журнала";
+  events[1].title = "Вторая пересекающаяся встреча в рабочем кабинете";
+  events[2].endAtUtc = "2026-08-12T12:15:00Z";
+  await page.clock.setFixedTime("2026-08-12T10:15:00Z");
+  await page.goto("/calendar?date=2026-08-12&theme=night");
+  const rows = page.locator(".calendar-event-row--timed");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.locator(".calendar-badge--running")).toHaveText("Идёт");
+  for (const [width, height] of [[1280, 720], [720, 1280]]) {
+    await page.setViewportSize({ width, height });
+    const clipped = await rows.evaluateAll(items => items.flatMap(item => {
+      const card = item.getBoundingClientRect();
+      return Array.from(item.querySelectorAll(".calendar-event-row__time, .planning-route-row__source, .calendar-badge"))
+        .filter(node => node.getBoundingClientRect().bottom > card.bottom)
+        .map(node => node.className);
+    }));
+    expect(clipped).toEqual([]);
+  }
+});
+
 test("Calendar day/night visual review keeps the complete six-week month and agenda in 720px", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -281,6 +303,8 @@ test("day arrows stay above full-width dates and the schedule fills the viewport
     const previous = navigation.getByRole("button", { name: "Предыдущий день" });
     const next = navigation.getByRole("button", { name: "Следующий день" });
     await expect(navigation).toBeVisible();
+    await expect(navigation.locator("time")).toHaveAttribute("datetime", "2026-08-31");
+    await expect(navigation.locator("time")).toBeVisible();
     const grid = page.locator(".calendar-month__grid");
     const dates = (await grid.boundingBox())!;
     const month = (await page.locator(".calendar-month").boundingBox())!;
@@ -324,6 +348,7 @@ test("day arrows stay above full-width dates and the schedule fills the viewport
     }
 
     await next.tap();
+    await expect(navigation.locator("time")).toHaveAttribute("datetime", "2026-09-01");
     await expect(heading).toContainText("1 сентября");
     await expect(page.getByTestId("planning-calendar-month-heading")).toContainText("Сентябрь");
     await expect(page.locator('[data-date="2026-09-01"]')).toHaveAttribute("aria-selected", "true");
@@ -346,6 +371,7 @@ test("day arrows stay above full-width dates and the schedule fills the viewport
       if (width === 1272) await capture(page, testInfo, "landscape-calendar-full-day.png");
     }
     await next.tap();
+    await expect(navigation.locator("time")).toHaveAttribute("datetime", "2026-09-01");
     await expect(heading).toContainText("1 сентября");
   }
 });

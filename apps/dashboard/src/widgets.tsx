@@ -277,7 +277,7 @@ export function CoffeeWidget({
   } else if (activeDelayedStart) {
     stateDetail = `Запуск запланирован · в ${formatDelayedTarget(activeDelayedStart.dueAt)}`;
   } else if (presentationStage === "off" && data.machine.entityLastChangedAt) {
-    stateDetail = `Последнее изменение ${new Date(data.machine.entityLastChangedAt).toLocaleTimeString("ru-RU", {
+    stateDetail = v3VisualSkinEnabled ? "" : `Последнее изменение ${new Date(data.machine.entityLastChangedAt).toLocaleTimeString("ru-RU", {
       hour: "2-digit",
       minute: "2-digit"
     })}`;
@@ -405,7 +405,7 @@ export function CoffeeWidget({
 
         <div className={`coffee-panel__state ${presentationStage === "ready" ? "coffee-panel__state--ready" : ""}`} aria-live="polite">
           <strong>{presentationLabel}</strong>
-          <span>{stateDetail}</span>
+          {stateDetail && <span>{stateDetail}</span>}
         </div>
 
         {progressMounted && (

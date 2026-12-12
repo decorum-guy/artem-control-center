@@ -174,8 +174,13 @@ html[data-motion="full"] .cc-overlay {
   }
 
   .cc-overlay__body {
-    min-height: 204px;
     padding: var(--cc-space-4);
+  }
+
+  /* A footer may wrap onto two lines. Let the grid reserve its full height.
+     Without a footer only the 24px insets, 2px border and 60px header remain. */
+  .cc-overlay__body:where(:last-child) {
+    min-height: clamp(0px, var(--cc-visible-height, 100dvh) - 86px, 204px);
   }
 
   .cc-overlay__footer {

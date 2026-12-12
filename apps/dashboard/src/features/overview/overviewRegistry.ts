@@ -11,6 +11,7 @@ export type OverviewWidgetCategory = "Управление" | "Планиров�
 export interface OverviewWidgetDefinition {
   readonly widgetType: OverviewWidgetType;
   readonly title: string;
+  readonly shortTitle?: string;
   readonly category: OverviewWidgetCategory;
   readonly iconKey: IconName;
   readonly singleton: boolean;
@@ -38,8 +39,9 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "home.coffee-machine",
     title: "Кофемашина",
+    shortTitle: "Кофе",
     category: "Дом",
-    iconKey: "home",
+    iconKey: "coffee",
     singleton: true,
     minW: 4,
     minH: 3,
@@ -57,7 +59,7 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
     widgetType: "home.kettle",
     title: "Чайник",
     category: "Дом",
-    iconKey: "home",
+    iconKey: "drop",
     singleton: true,
     minW: 4,
     minH: 3,
@@ -75,8 +77,9 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "home.light-strip",
     title: "Лента в зале",
+    shortTitle: "Зал",
     category: "Дом",
-    iconKey: "home",
+    iconKey: "brightness",
     singleton: true,
     minW: 4, minH: 4, maxW: 8, maxH: 6,
     defaultSizeVariant: "standard",
@@ -86,8 +89,9 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "home.bedroom-light-strip",
     title: "Лента в спальне",
+    shortTitle: "Спальня",
     category: "Дом",
-    iconKey: "home",
+    iconKey: "moon",
     singleton: true,
     minW: 4, minH: 4, maxW: 8, maxH: 6,
     defaultSizeVariant: "standard",
@@ -97,8 +101,9 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "home.climate",
     title: "Кондиционер",
+    shortTitle: "Климат",
     category: "Дом",
-    iconKey: "home",
+    iconKey: "thermometer",
     singleton: true,
     minW: 4,
     minH: 3,
@@ -115,8 +120,9 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "home.station-mini-2",
     title: "Станция Mini 2",
+    shortTitle: "Станция",
     category: "Дом",
-    iconKey: "home",
+    iconKey: "music",
     singleton: true,
     minW: 4,
     minH: 4,
@@ -127,8 +133,11 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
     fixtureCopy: "Фиксированные команды для Станции Mini 2."
   }),
   definition({
-    widgetType: "home.television", title: "Телевизор", category: "Дом",
-    iconKey: "system", singleton: true,
+    widgetType: "home.television",
+    title: "Телевизор",
+    shortTitle: "ТВ",
+    category: "Дом",
+    iconKey: "television", singleton: true,
     minW: 4, minH: 3, maxW: 7, maxH: 5,
     defaultSizeVariant: "standard",
     sizes: { compact: { w: 4, h: 4 }, standard: { w: 5, h: 4 }, large: { w: 7, h: 5 }, detail: { w: 7, h: 3 } },
@@ -137,6 +146,7 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "system.rog-g703-operational",
     title: "ASUS ROG G703GI",
+    shortTitle: "ASUS",
     category: "Управление",
     iconKey: "system",
     singleton: true,
@@ -155,6 +165,7 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "planning.summary",
     title: "Планирование",
+    shortTitle: "Дела",
     category: "Планирование",
     iconKey: "calendar",
     singleton: true,
@@ -173,6 +184,7 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "system.health-summary",
     title: "Состояние сервисов",
+    shortTitle: "Сервисы",
     category: "Состояние",
     iconKey: "services",
     singleton: true,
@@ -190,6 +202,7 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "weather.alert",
     title: "Погодное предупреждение",
+    shortTitle: "Погода",
     category: "Контекст",
     iconKey: "weather",
     singleton: true,
@@ -207,6 +220,7 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "planning.calendar-agenda",
     title: "Повестка календаря",
+    shortTitle: "Календарь",
     category: "Планирование",
     iconKey: "calendar",
     singleton: true,
@@ -225,6 +239,7 @@ export const overviewWidgetRegistry: readonly OverviewWidgetDefinition[] = [
   definition({
     widgetType: "planning.task-list",
     title: "Список задач",
+    shortTitle: "Задачи",
     category: "Планирование",
     iconKey: "tasks",
     singleton: true,

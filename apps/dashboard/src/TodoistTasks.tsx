@@ -22,10 +22,22 @@ export function TasksProviderBoundary({ fallback }: { fallback: ReactNode }) {
 }
 
 const views: [TodoistView, string][] = [["today", "Сегодня"], ["overdue", "Просрочено"], ["upcoming", "Предстоящие"], ["undated", "Без даты"], ["all", "Все"]];
+const dueDayFormat = new Intl.DateTimeFormat("ru-RU", {
+  day: "numeric", month: "short", year: "numeric", timeZone: "UTC"
+});
+
 function dueLabel(task: TodoistTask): string {
   if (!task.due) return "Без даты";
   const due = task.due.datetime ?? task.due.date;
-  return `${due.replace("T", " ")}${task.due.timezone ? ` · ${task.due.timezone}` : ""}${task.due.is_recurring ? " · Повторяется" : ""}`;
+  const date = new Date(due.slice(0, 10));
+  if (Number.isNaN(date.getTime())) return "Срок не распознан";
+  const day = dueDayFormat.format(date);
+  // Show the provider's wall time without applying the computer's time zone.
+  const time = due.includes("T") ? due.slice(11, 16) : "";
+  const offset = due.match(/[+-]\d{2}:\d{2}$/)?.[0];
+  const zoneLabel = due.endsWith("Z") ? "UTC" : offset && `UTC${offset}`;
+  const when = time ? `${day}, ${time}${zoneLabel ? ` ${zoneLabel}` : ""}` : day;
+  return [when, task.due.timezone, task.due.is_recurring && "Повторяется"].filter(Boolean).join(" · ");
 }
 
 export function TodoistTasksPage({ status }: { status: TodoistStatus }) {
@@ -98,7 +110,7 @@ export function TodoistTasksPage({ status }: { status: TodoistStatus }) {
   return <section className="planning-route-page todoist-tasks" data-testid="todoist-tasks">
     <RouteHeader title="Задачи" eyebrow="Todoist" variant="compact" actions={<button className="planning-primary-button" disabled={!canWrite || busy || loading || !!error} onClick={() => { setMessage(""); setEditor("create"); }}>Новая задача</button>} />
     <div className="todoist-controls">
-      <div className="planning-segmented" aria-label="Период задач">{views.map(([key, label]) => <button key={key} aria-pressed={view === key} disabled={busy} onClick={() => setView(key)}>{label}</button>)}</div>
+      <div className="planning-segmented" role="group" aria-label="Период задач">{views.map(([key, label]) => <button key={key} aria-pressed={view === key} disabled={busy} onClick={() => setView(key)}>{label}</button>)}</div>
       <SelectField aria-label="Проект" value={project} disabled={busy} onValueChange={(nextValue) => setProject(nextValue)}><option value="">Все проекты</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</SelectField>
       <button className="planning-secondary-button" disabled={loading || busy} onClick={() => { void load(); loadProjects(); }}>Обновить</button>
     </div>
@@ -109,7 +121,7 @@ export function TodoistTasksPage({ status }: { status: TodoistStatus }) {
     {!loading && !error && page?.results.length === 0 && <p>{page.nextCursor ? "В этой части списка нет задач выбранного проекта. Загрузите следующую страницу." : "Активных задач в этом разделе нет."}</p>}
     <ul className="todoist-list">{page?.results.map((task) => <li key={task.id}>
       <button className="todoist-complete" aria-label={`Завершить: ${task.content}`} disabled={!canWrite || busy || loading || !!error} onClick={() => void mutate(() => closeTodoistTask(task.id))}>✓</button>
-      <button className="todoist-row" disabled={busy} onClick={() => setEditor(task)}><strong>{task.content}</strong><span>{todoistPriority(task.priority).toUpperCase()} · {projects.find((item) => item.id === task.project_id)?.name ?? "Проект недоступен"} · {dueLabel(task)}</span></button>
+      <button className="todoist-row" disabled={busy} onClick={() => { setMessage(""); setEditor(task); }}><strong>{task.content}</strong><span>{todoistPriority(task.priority).toUpperCase()} · {projects.find((item) => item.id === task.project_id)?.name ?? "Проект недоступен"} · {dueLabel(task)}</span></button>
     </li>)}</ul>
     {page?.nextCursor && <button className="planning-secondary-button" disabled={loading || busy} onClick={() => void load(page.nextCursor!)}>Загрузить ещё</button>}
     {editor && <TodoistEditor task={editor} projects={projects} error={message} disabled={!canWrite || busy || !!error} pending={busy} onClose={() => { if (!busy) setEditor(null); }} onSave={(fields) => mutate(() => editor === "create" ? createTodoistTask(fields) : updateTodoistTask(editor.id, fields))} onMove={(id) => editor !== "create" && void mutate(() => moveTodoistTask(editor.id, id))} />}
@@ -122,46 +134,91 @@ function TodoistEditor({ task, projects, error, disabled, pending, onClose, onSa
   const [description, setDescription] = useState(original?.description ?? "");
   const [priority, setPriority] = useState<TodoistPriority>(todoistPriority(original?.priority ?? 1));
   const [project, setProject] = useState(original?.project_id ?? "");
-  const [due, setDue] = useState(original?.due?.datetime ?? original?.due?.date ?? "");
-  const [dueChanged, setDueChanged] = useState(false);
-  const [timed, setTimed] = useState(due.includes("T"));
-  const [time, setTime] = useState(due.slice(11, 16) || "12:00");
-  const [offset, setOffset] = useState(due.endsWith("Z") ? "+00:00" : due.match(/[+-]\d{2}:\d{2}$/)?.[0] ?? "+03:00");
+  const originalDue = original?.due?.datetime ?? original?.due?.date ?? "";
+  const originalDay = originalDue.slice(0, 10);
+  const originallyTimed = originalDue.includes("T");
+  const originalTime = originalDue.slice(11, 16) || "12:00";
+  const originalOffset = originalDue.endsWith("Z") ? "+00:00" : originalDue.match(/[+-]\d{2}:\d{2}$/)?.[0] ?? "+03:00";
+  const [day, setDay] = useState(originalDay);
+  const [timed, setTimed] = useState(originallyTimed);
+  const [time, setTime] = useState(originalTime);
+  const [offset, setOffset] = useState(originalOffset);
   const [validation, setValidation] = useState("");
+  // Sending due replaces the provider's recurrence, including for a date the user restored.
+  const dueChanged = day !== originalDay || timed !== originallyTimed
+    || (timed && (time !== originalTime || offset !== originalOffset));
   const unsaved = !!original && (content !== original.content || description !== original.description || priority !== todoistPriority(original.priority) || dueChanged);
-  function changeDate(day: string, withTime = timed, at = time, zone = offset) {
-    setDue(day ? withTime ? `${day}T${at}:00${zone}` : day : "");
-    setDueChanged(true);
-  }
+  const projectChanged = !!original && project !== original.project_id;
+  const moveOnly = projectChanged && !unsaved;
   function save() {
     if (!content.trim()) { setValidation("Введите название задачи."); return; }
-    if (dueChanged && due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/.test(due))) {
-      setValidation("Дата: ГГГГ-ММ-ДД. Время: ГГГГ-ММ-ДДTЧЧ:ММ:СС+03:00."); return;
-    }
+    if (timed && !day) { setValidation("Укажите дату или отключите время."); return; }
+    if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) { setValidation("Укажите дату с четырёхзначным годом."); return; }
+    if (timed && !/^\d{2}:\d{2}$/.test(time)) { setValidation("Укажите часы и минуты."); return; }
+    setValidation("");
     const fields: TodoistFields = {};
     if (!original || content !== original.content) fields.content = content;
     if (!original || description !== original.description) fields.description = description;
     if (!original || priority !== todoistPriority(original.priority)) fields.priority = priority;
-    if (dueChanged) fields.due = due || null;
+    if (dueChanged) fields.due = timed ? `${day}T${time}:00${offset}` : day || null;
     if (!original && project) fields.project_id = project;
     if (!Object.keys(fields).length) { onClose(); return; }
     void onSave(fields);
   }
-  return <Sheet title={original ? "Задача Todoist" : "Новая задача"} onClose={onClose} canClose={() => !pending} className="todoist-editor" footer={<button className="planning-primary-button" disabled={disabled} onClick={save}>{pending ? "Отправляем…" : "Сохранить"}</button>}>
-    <div className="todoist-form">
-      {error && <p role="alert">{error}</p>}
+  const footer = (
+    <div className="todoist-editor-actions">
+      {(validation || error) && <span role="alert">{validation || error}</span>}
+      {moveOnly ? (
+        <button className="planning-primary-button" disabled={disabled} onClick={() => onMove(project)}>
+          {pending ? "Переносим…" : "Перенести в проект"}
+        </button>
+      ) : (
+        <button className="planning-primary-button" disabled={disabled} onClick={save}>
+          {pending ? "Отправляем…" : projectChanged ? "Сохранить без переноса" : "Сохранить"}
+        </button>
+      )}
+    </div>
+  );
+  return <Sheet title={original ? "Задача Todoist" : "Новая задача"} onClose={onClose} canClose={() => !pending} className="todoist-editor" footer={footer}>
+    <div className="todoist-form" onInput={() => setValidation("")}>
       <label>Название<input value={content} maxLength={500} disabled={disabled} onChange={(event) => setContent(event.target.value)} /></label>
       <label>Описание<textarea aria-label="Описание" value={description} maxLength={4000} disabled={disabled} onChange={(event) => setDescription(event.target.value)} /></label>
-      <label>Приоритет<SelectField aria-label="Приоритет" value={priority} disabled={disabled} onValueChange={(nextValue) => setPriority(nextValue as TodoistPriority)}>{["p1", "p2", "p3", "p4"].map((item) => <option key={item}>{item}</option>)}</SelectField></label>
-      <label>Дата<input type="date" value={due.slice(0, 10)} disabled={disabled} onChange={(event) => changeDate(event.target.value)} /></label>
-      <button className="planning-secondary-button" aria-pressed={timed} disabled={disabled} onClick={() => { setTimed(!timed); changeDate(due.slice(0, 10), !timed); }}>{timed ? "С временем" : "Без времени"}</button>
-      {timed && <div className="todoist-date-time"><label>Время<input type="time" value={time} disabled={disabled} onChange={(event) => { setTime(event.target.value); changeDate(due.slice(0, 10), true, event.target.value); }} /></label><label>Часовой пояс<SelectField aria-label="Часовой пояс" value={offset} disabled={disabled} onValueChange={(nextValue) => { setOffset(nextValue); changeDate(due.slice(0, 10), true, time, nextValue); }}>{[...new Set([offset, ...Array.from({ length: 27 }, (_, index) => `${index < 12 ? "-" : "+"}${String(Math.abs(index - 12)).padStart(2, "0")}:00`)])].sort().map((zone) => <option key={zone} value={zone}>UTC{zone}{zone === "+03:00" ? " · Москва" : ""}</option>)}</SelectField></label></div>}
-      <button className="planning-secondary-button" disabled={disabled || !due} onClick={() => changeDate("")}>Убрать дату</button>
-      <p>Неизменённая дата сохраняет повторение и часовой пояс Todoist.</p>
-      {original?.due?.is_recurring && <p>Повторяется: {original.due.string}. Изменение даты заменит расписание.</p>}
-      <label>Проект задачи<SelectField aria-label="Проект задачи" value={project} disabled={disabled} onValueChange={(nextValue) => setProject(nextValue)}>{!original && <option value="">Входящие</option>}{original && !projects.some((item) => item.id === original.project_id) && <option value={original.project_id}>Текущий проект</option>}{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</SelectField></label>
-      {original && <><p>Перенос — отдельное действие. Сохраните остальные изменения перед переносом.</p><button className="planning-secondary-button" disabled={disabled || unsaved || project === original.project_id} onClick={() => onMove(project)}>Перенести в проект</button></>}
-      {validation && <p role="alert">{validation}</p>}
+      <div className="todoist-fields-pair">
+        <label><span>Приоритет</span>
+          <SelectField aria-label="Приоритет" value={priority} disabled={disabled} onValueChange={(nextValue) => setPriority(nextValue as TodoistPriority)}>
+            {["p1", "p2", "p3", "p4"].map((item) => <option key={item}>{item}</option>)}
+          </SelectField>
+        </label>
+        <label>Дата<input type="date" value={day} disabled={disabled} onChange={(event) => setDay(event.target.value)} /></label>
+      </div>
+      <div className="todoist-fields-pair">
+        <button className="planning-secondary-button" aria-pressed={timed} disabled={disabled} onClick={() => { setValidation(""); setTimed(!timed); }}>
+          {timed ? "С временем" : "Без времени"}
+        </button>
+        <button className="planning-secondary-button" disabled={disabled || (!day && !timed)} onClick={() => { setDay(""); setTimed(false); setValidation(""); }}>
+          Убрать дату
+        </button>
+      </div>
+      {timed && <div className="todoist-fields-pair">
+        <label>Время<input type="time" value={time} disabled={disabled} onChange={(event) => setTime(event.target.value)} /></label>
+        <label><span>Часовой пояс</span>
+          <SelectField aria-label="Часовой пояс" value={offset} disabled={disabled} onValueChange={setOffset}>
+            {[...new Set([offset, ...Array.from({ length: 27 }, (_, index) => `${index < 12 ? "-" : "+"}${String(Math.abs(index - 12)).padStart(2, "0")}:00`)])].sort()
+              .map((zone) => <option key={zone} value={zone}>UTC{zone}{zone === "+03:00" ? " · Москва" : ""}</option>)}
+          </SelectField>
+        </label>
+      </div>}
+      {original?.due?.is_recurring && <p>Задача повторяется {original.due.string}. Изменение срока заменит расписание.</p>}
+      <label><span>Проект задачи</span>
+        <SelectField aria-label="Проект задачи" value={project} disabled={disabled} onValueChange={setProject}>
+          {!original && <option value="">Входящие</option>}
+          {original && !projects.some((item) => item.id === original.project_id) && <option value={original.project_id}>Текущий проект</option>}
+          {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </SelectField>
+      </label>
+      {original && <p>{projectChanged && unsaved
+        ? "Сохраните правки, затем снова откройте задачу для переноса в другой проект."
+        : "Чтобы перенести задачу, выберите другой проект."}</p>}
     </div>
   </Sheet>;
 }

@@ -13,8 +13,7 @@ const productionProfileEnabled = [
   "VITE_PLANNING_REMINDER_MUTATIONS_ENABLED",
   "VITE_PLANNING_TASK_MUTATIONS_ENABLED",
   "VITE_PLANNING_CALENDAR_MUTATIONS_ENABLED",
-  "VITE_TOUCH_INPUT_LOCK_ENABLED",
-  "VITE_TOUCH_INPUT_LOCK_START_LOCKED"
+  "VITE_TOUCH_INPUT_LOCK_ENABLED"
 ].every((name) => process.env[name] === "true");
 
 test.describe("accepted-v2 production profile", () => {
@@ -83,7 +82,8 @@ test.describe("accepted-v2 production profile", () => {
     await expect(alice.getByRole("button", { name: "Добавить" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Создать напоминание" })).toHaveCount(0);
     await expect(page.getByText(/внешн.*только чтение/i)).toHaveCount(0);
-    await expect(page.getByTestId("interaction-lock-control")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("interaction-lock-control")).toHaveAttribute("aria-pressed", "false");
+    await expect(alice.getByRole("button", { name: "Добавить" })).toBeEnabled();
   });
 
   test("keeps server access policy authoritative for mutation exposure", async ({ page }) => {
@@ -119,6 +119,9 @@ test.describe("accepted-v2 production profile", () => {
   });
 
   test("starts unlocked on launch and reload while preserving the manual hold to lock", async ({ page }) => {
+    // Check this false-valued setting inside the test. Requiring all flags to be
+    // true in the suite guard used to silently skip the entire production run.
+    expect(process.env.VITE_TOUCH_INPUT_LOCK_START_LOCKED).toBe("false");
     await page.goto("/overview");
     const control = page.getByTestId("interaction-lock-control");
     await expect(control).toHaveAttribute("aria-pressed", "false");
