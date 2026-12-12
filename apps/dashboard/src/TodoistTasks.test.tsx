@@ -41,6 +41,14 @@ test("loading then escaped rows, real projects and priority p1", async () => {
   await act(async () => resolve(page));
   expect(host.textContent).toContain("P1 · Home"); expect(host.querySelector("script")).toBeNull();
 });
+test("a malformed date from the provider leaves the task list readable", async () => {
+  vi.mocked(client.todoistTasks).mockResolvedValue({
+    ...page, results: [{ ...task, due: { date: "invalid", timezone: null, is_recurring: false, string: "" } }]
+  });
+  await mount();
+  expect(host.textContent).toContain(task.content);
+  expect(host.textContent).toContain("Срок не распознан");
+});
 test("empty differs from offline and readonly blocks writes", async () => {
   vi.mocked(client.todoistTasks).mockResolvedValue({ ...page, results: [] });
   await mount(false); expect(host.textContent).toContain("Активных задач"); expect(button("Новая задача").disabled).toBe(true);
@@ -86,4 +94,49 @@ test("status failure exposes retry instead of claiming an empty list", async () 
   vi.mocked(client.todoistStatus).mockRejectedValue(new Error("offline"));
   await act(async () => root.render(<TasksProviderBoundary fallback={<div>Legacy Tasks</div>} />));
   expect(host.textContent).toContain("Не удалось определить источник"); expect(button("Повторить")).toBeDefined();
+});
+
+test.each([
+  { date: "2026-11-06", datetime: null, timezone: null },
+  { date: "2026-11-06", datetime: "2026-11-06T09:30:00Z", timezone: "Europe/Moscow" },
+  { date: "2026-11-06T09:30:00", datetime: null, timezone: null }
+])("restoring the original time controls preserves the recurring schedule ($date, $datetime)", async (due) => {
+  vi.mocked(client.todoistTasks).mockResolvedValue({
+    ...page, results: [{ ...task, due: { ...due, is_recurring: true, string: "каждую пятницу" } }]
+  });
+  await mount();
+  await click("Test task");
+  const timed = Boolean(due.datetime || due.date.includes("T"));
+  await click(timed ? "С временем" : "Без времени");
+  await click(timed ? "Без времени" : "С временем");
+  await input("Описание", "Updated");
+  await click("Сохранить");
+  expect(client.updateTodoistTask).toHaveBeenCalledWith("6Task", { description: "Updated" });
+});
+
+test("explicit time changes include the offset, clearing the date sends null", async () => {
+  vi.mocked(client.todoistTasks).mockResolvedValue({
+    ...page, results: [{ ...task, due: { date: "2026-11-06", timezone: null, is_recurring: false, string: "today" } }]
+  });
+  await mount();
+  await click("Test task");
+  await click("Без времени");
+  await input("Время", "17:25");
+  await click("Сохранить");
+  expect(client.updateTodoistTask).toHaveBeenCalledWith("6Task", { due: "2026-11-06T17:25:00+03:00" });
+  await click("Test task");
+  await click("Убрать дату");
+  await click("Сохранить");
+  expect(client.updateTodoistTask).toHaveBeenLastCalledWith("6Task", { due: null });
+});
+
+test("a chosen time without a date cannot silently create an undated task", async () => {
+  await mount();
+  await click("Новая задача");
+  await input("Название", "Позвонить");
+  await click("Без времени");
+  await input("Время", "17:25");
+  await click("Сохранить");
+  expect(client.createTodoistTask).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Укажите дату");
 });

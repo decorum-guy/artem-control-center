@@ -1094,6 +1094,7 @@ function CalendarDetailSheet({
 
 function CalendarHeaderControls({
   month,
+  selectedDate,
   onPrevious,
   onToday,
   onNext,
@@ -1104,6 +1105,7 @@ function CalendarHeaderControls({
   refreshing
 }: {
   month: { year: number; month: number };
+  selectedDate: string;
   onPrevious: () => void;
   onToday: () => void;
   onNext: () => void;
@@ -1113,6 +1115,8 @@ function CalendarHeaderControls({
   refreshDisabled: boolean;
   refreshing: boolean;
 }) {
+  const weekday = new Intl.DateTimeFormat("ru-RU", { weekday: "short", timeZone: "UTC" })
+    .format(new Date(`${selectedDate}T12:00:00Z`));
   const rawLabel = new Intl.DateTimeFormat("ru-RU", { month: "long", timeZone: "UTC" })
     .format(new Date(Date.UTC(month.year, month.month - 1, 1)));
   const label = `${rawLabel.slice(0, 1).toLocaleUpperCase("ru-RU")}${rawLabel.slice(1)} ${month.year}`;
@@ -1127,6 +1131,9 @@ function CalendarHeaderControls({
         <div className="calendar-day-controls" role="group" aria-label="Навигация по дням">
           <button type="button" className="planning-secondary-button planning-calendar-nav-button"
             aria-label="Предыдущий день" title="Предыдущий день" onClick={() => onNavigateDay(-1)}>‹</button>
+          <time dateTime={selectedDate} aria-label={calendarDayLabel(selectedDate)}>
+            <span>{weekday}, </span>{Number(selectedDate.slice(-2))}
+          </time>
           <button type="button" className="planning-secondary-button planning-calendar-nav-button"
             aria-label="Следующий день" title="Следующий день" onClick={() => onNavigateDay(1)}>›</button>
         </div>
@@ -1751,6 +1758,7 @@ export function CalendarPage({ snapshot }: PlanningRouteProps) {
         <>
           <CalendarHeaderControls
             month={visibleMonth}
+            selectedDate={selectedDate}
             onPrevious={() => navigateMonth(-1)}
             onToday={selectToday}
             onNext={() => navigateMonth(1)}

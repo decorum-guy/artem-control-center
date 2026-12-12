@@ -48,6 +48,42 @@ test("Todoist opens all active tasks on entry and restores that view on return",
   expect(reads[0]).toBe("all");
 });
 
+async function chooseField(page: Page, name: string, value: string, label: string) {
+  if (process.env.VITE_V3_VISUAL_SKIN === "true" && process.env.VITE_V2_VISUAL_SHELL === "true") {
+    const trigger = page.getByRole("button", { name: new RegExp(`^${name} ·`) });
+    await trigger.tap();
+    await page.getByRole("option", { name: label, exact: true }).tap();
+    await expect(trigger).toHaveAccessibleName(`${name} · ${label}`);
+  } else {
+    await page.getByLabel(name, { exact: true }).selectOption(value);
+  }
+}
+
+test("filters fit in one landscape row and stay reachable after rotation", async ({ page }) => {
+  await fixtures(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const controls = page.locator(".todoist-controls");
+  await expect(controls).toBeVisible();
+  expect(await controls.evaluate(node => node.clientHeight)).toBeLessThanOrEqual(60);
+  await page.setViewportSize({ width: 720, height: 1280 });
+  expect(await controls.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await chooseField(page, "Проект", "6Other", "Работа");
+  await expect(controls.getByRole("button", { name: "Обновить" })).toBeEnabled();
+});
+
+test("incomplete due date remains visible beside the submit action and sends no request", async ({ page }) => {
+  const calls = await fixtures(page);
+  await page.getByRole("button", { name: "Новая задача" }).tap();
+  await page.getByLabel("Название", { exact: true }).fill("Проверить фильтры");
+  await page.getByRole("button", { name: "Без времени" }).tap();
+  const submit = page.getByRole("button", { name: "Сохранить", exact: true });
+  await submit.press("Enter");
+  await expect(page.getByRole("alert")).toBeInViewport();
+  await expect(submit).toBeFocused();
+  expect(calls).toHaveLength(0);
+});
+
 for (const theme of ["day", "night"]) {
   test(`Todoist touch geometry and mutations at 1280x720 ${theme}`, async ({ page }, testInfo) => {
     const calls = await fixtures(page);
@@ -57,14 +93,22 @@ for (const theme of ["day", "night"]) {
     await expect(page.getByText("Купить кофе", { exact: true })).toBeVisible();
     await expect(page.getByText(/P1 · Личное/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // Translated entry frames can produce fractional bounds for a 48px button.
+    await page.getByTestId("todoist-tasks").evaluate(async element => {
+      const route = element.closest(".v2-route-content") ?? element;
+      await Promise.all(route.getAnimations({ subtree: true }).filter(animation => animation.effect?.getTiming().iterations === 1)
+        .map(animation => animation.finished.catch(() => undefined)));
+    });
     for (const control of await page.getByTestId("todoist-tasks").locator("button,select").all()) {
-      const box = await control.boundingBox(); expect(box?.height).toBeGreaterThanOrEqual(48);
+      const box = await control.boundingBox();
+      expect(box?.height).toBeGreaterThanOrEqual(48);
+      expect(box?.width).toBeGreaterThanOrEqual(48);
     }
     await page.screenshot({ path: testInfo.outputPath(`todoist-${theme}.png`), fullPage: true });
     await page.getByRole("button", { name: "Новая задача" }).click();
     await page.getByLabel("Название", { exact: true }).fill("Заказать фильтры");
-    await page.getByLabel("Приоритет", { exact: true }).selectOption("p2");
-    await page.getByLabel("Проект задачи", { exact: true }).selectOption("6Other");
+    await chooseField(page, "Приоритет", "p2", "p2");
+    await chooseField(page, "Проект задачи", "6Other", "Работа");
     await page.getByRole("button", { name: "Сохранить", exact: true }).click();
     await expect(page.getByText("Заказать фильтры", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: /Купить кофе P1/ }).click();
@@ -72,7 +116,8 @@ for (const theme of ["day", "night"]) {
     await page.getByRole("button", { name: "Сохранить", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await page.getByRole("button", { name: /Купить кофе P1/ }).click();
-    await page.getByLabel("Проект задачи", { exact: true }).selectOption("6Other");
+    await chooseField(page, "Проект задачи", "6Other", "Работа");
+    await expect(page.getByRole("button", { name: "Сохранить", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "Перенести в проект" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await page.getByRole("button", { name: "Завершить: Купить кофе", exact: true }).click();
