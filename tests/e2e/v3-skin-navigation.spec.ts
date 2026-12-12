@@ -45,13 +45,13 @@ test("temporary access, battery, weather and controls stay separate after resizi
   }
 });
 
-test("device links scroll and move focus without activating a device or changing history", async ({ page }) => {
+test("widget links scroll and move focus without activating a device or changing history", async ({ page }) => {
   const commands: string[] = [];
   page.on("request", request => {
     if (request.method() === "POST" && request.url().includes("/api/v1/actions/")) commands.push(request.url());
   });
   await page.goto("/overview?motion=reduced");
-  const links = page.getByRole("navigation", { name: "Быстрый переход к устройству" });
+  const links = page.getByRole("navigation", { name: "Быстрый переход к виджету" });
   await expect(links).toBeVisible();
   const length = await page.evaluate(() => history.length);
   for (const [width, height] of [[1280,720], [720,1280], [390,844]]) {
@@ -62,15 +62,120 @@ test("device links scroll and move focus without activating a device or changing
     const card = page.getByRole("group", { name: "Станция Mini 2", exact: true });
     await expect(card).toBeFocused();
     await expect(card).toBeInViewport({ ratio: .7 });
+    const back = page.getByRole("button", { name: "Вернуться наверх" });
+    await back.tap();
+    await expect(station).toBeFocused();
     await links.getByRole("button", { name: /Кофемашина/ }).press("Enter");
     const coffee = page.getByRole("group", { name: "Кофемашина", exact: true });
     await expect(coffee).toBeFocused();
     await expect(coffee).toHaveCSS("outline-style", "solid");
     await expect(coffee).toBeInViewport({ ratio: .7 });
+    await back.press("Enter");
+    await expect(back).toHaveCount(0);
   }
   expect(commands).toEqual([]);
   expect(await page.evaluate(() => history.length)).toBe(length);
   await expect(page).toHaveURL(/\/overview\?/);
+});
+
+test("shortcuts follow each saved layout, skip hidden tiles and allow direct jumps from the dock", async ({ page }) => {
+  const changes: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "GET" && !path.endsWith("/kiosk-presence")) changes.push(path);
+  });
+
+  // Deliberately serialize the items out of order. Neither category nor the
+  // default preset should determine what is available in the navigation.
+  function tile(widgetType: string, x: number, y: number, w: number, h: number, sizeVariant = "standard") {
+    return { instanceId: widgetType, widgetType, sizeVariant, placement: { x, y, w, h }, visibility: "visible", config: {} };
+  }
+  await page.route(/\/api\/v1\/overview\/layout(?:\/portrait)?$/, route => {
+    const portrait = route.request().url().endsWith("/portrait");
+    const layout = {
+      schemaVersion: "overview.layout.v2", presetId: "overview.default", presetVersion: 7, profileId: "samsung-control",
+      revision: 1, updatedAt: "2026-09-10T00:00:00Z", viewportClass: "landscape-12", writesEnabled: false,
+      warnings: [], unplaced: [], items: [
+        tile("home.bedroom-light-strip", 7, 12, 5, 4),
+        tile("home.television", 0, 10, 7, 3, "detail"),
+        tile("planning.summary", 7, 0, 5, 4),
+        tile("home.coffee-machine", 0, 0, 7, 4),
+        { ...tile("system.health-summary", 7, 4, 5, 2, "compact"), visibility: portrait ? "visible" : "hidden" },
+        tile("home.climate", 0, 4, 7, 3),
+        tile("home.kettle", 0, 7, 7, 3, "detail"),
+        { ...tile("home.station-mini-2", 7, 4, 5, 4), visibility: portrait ? "hidden" : "visible" },
+        tile("home.light-strip", 7, 8, 5, 4),
+        tile("weather.alert", 0, 13, 6, 2)
+      ]
+    };
+    return route.fulfill({ json: portrait ? { schemaVersion: "overview.portrait.v1", profile: "portrait", layout } : layout });
+  });
+
+  await page.goto("/overview?motion=reduced");
+  const historyLength = await page.evaluate(() => history.length);
+  const links = page.getByRole("navigation", { name: "Быстрый переход к виджету" });
+  const back = page.getByRole("button", { name: "Вернуться наверх" });
+  const route = page.locator(".v2-route-content");
+  for (const [width, height] of [[1280, 720], [720, 1280]]) {
+    await page.setViewportSize({ width, height });
+    const portrait = width < height;
+    await expect(links.getByRole("button")).toHaveText([
+      "Кофе", "Дела", "Климат", portrait ? "Сервисы" : "Станция", "Чайник", "Зал", "ТВ", "Спальня", "Погода"
+    ]);
+    await expect(page.getByTestId("overview-health-widget")).toHaveCount(portrait ? 1 : 0);
+    await expect(back).toHaveCount(0);
+    expect(await links.getByRole("button").evaluateAll(buttons => {
+      const row = buttons[0].getBoundingClientRect().top;
+      return buttons.every(button => {
+        const { top, width, height } = button.getBoundingClientRect();
+        return top === row && Math.min(width, height) >= 48 && button.scrollWidth <= button.clientWidth + 1
+          && !!document.getElementById(button.getAttribute("aria-controls")!);
+      });
+    })).toBe(true);
+
+    for (const label of ["Спальня", "Дела", "Чайник"]) {
+      const link = links.getByRole("button").filter({ hasText: label });
+      const id = await link.getAttribute("aria-controls");
+      await link.tap();
+      await expect(page.locator(`#${id}`)).toBeFocused();
+      await expect(page.locator(`#${id}`)).toBeInViewport({ ratio: 0.98 });
+      await expect(back).toBeInViewport({ ratio: 1 });
+      await expect(links).toBeInViewport({ ratio: 1 });
+      const bottom = (await route.boundingBox())!;
+      const arrow = (await back.boundingBox())!;
+      expect(arrow.y).toBeGreaterThanOrEqual(bottom.y + bottom.height);
+      expect(arrow.width).toBeGreaterThanOrEqual(48);
+      if (portrait) {
+        const menu = (await page.getByTestId("portrait-floating-navigation-toggle").boundingBox())!;
+        expect(arrow.x + arrow.width).toBeLessThan(menu.x);
+      }
+    }
+    await back.tap();
+    await expect(back).toHaveCount(0);
+    await expect(links.getByRole("button", { name: /Чайник/ })).toBeFocused();
+    expect(await route.evaluate(root => root.scrollTop)).toBe(0);
+  }
+  expect(changes).toEqual([]);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+});
+
+test("manual scroll exposes the return button only on Overview", async ({ page }) => {
+  await page.goto("/overview?motion=full");
+  const links = page.getByRole("navigation", { name: "Быстрый переход к виджету" });
+  await expect(links).toBeVisible();
+  const back = page.getByRole("button", { name: "Вернуться наверх" });
+  const content = page.locator(".v2-route-content");
+  await content.evaluate(root => root.scrollTo({ top: root.scrollHeight }));
+  await expect(back).toBeVisible();
+  await back.press("Enter");
+  await expect.poll(() => content.evaluate(root => root.scrollTop)).toBe(0);
+  await expect(back).toHaveCount(0);
+  await links.getByRole("button", { name: /Станция/ }).tap();
+  await expect(back).toBeVisible();
+  await page.getByRole("link", { name: "Дом", exact: true }).tap();
+  await expect(page.getByTestId("route-home-v2")).toBeVisible();
+  await expect(back).toHaveCount(0);
+  await expect(links).toHaveCount(0);
 });
 
 test("repeat taps return to the top without adding phantom Back entries", async ({ page }) => {

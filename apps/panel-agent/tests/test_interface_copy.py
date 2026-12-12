@@ -18,7 +18,7 @@ def test_default_document_and_effective_copy_are_shared_and_typed(tmp_path):
     assert response.available is True
     assert response.overrides.navigation.overview is None
     assert response.defaults.navigation.overview == "Обзор"
-    assert response.effective.page.overview.subtitle == "Дом, дела и сервисы"
+    assert response.effective.page.overview.subtitle == "Устройства и дела"
 
 
 def test_store_writes_navigation_title_and_empty_optional_subtitle(tmp_path):

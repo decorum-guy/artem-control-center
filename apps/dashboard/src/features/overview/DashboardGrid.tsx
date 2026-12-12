@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "../../icons";
 import { v3VisualSkinEnabled } from "../../visualShellConfig";
 import { ErrorBoundary } from "../../ErrorBoundary";
@@ -30,38 +31,112 @@ function renderProjectionItem(
   );
 }
 
-function isDeviceTarget(item: OverviewProjectionItem): item is OverviewProjectionItem & { definition: OverviewWidgetDefinition } {
-  return item.state === "rendered" && item.definition?.category === "Дом";
+type WidgetTarget = OverviewProjectionItem & { definition: OverviewWidgetDefinition };
+
+function isWidgetTarget(item: OverviewProjectionItem): item is WidgetTarget {
+  return item.state === "rendered" && item.definition !== null;
 }
 
-function deviceTargetId(item: OverviewProjectionItem): string {
-  return `overview-device-${item.canonicalIndex}`;
+function widgetTargetId(item: OverviewProjectionItem): string {
+  return `overview-widget-${item.canonicalIndex}`;
 }
 
-// Use the same projection as the grid. Hidden devices and fallback tiles never
-// become shortcuts, and moving focus to the frame cannot issue a command.
-export function OverviewDeviceLinks({ projection }: { projection: OverviewProjectionResult }) {
-  const devices = projection.items.filter(isDeviceTarget);
-  if (!v3VisualSkinEnabled || devices.length < 2) return null;
-  return (
-    <nav className="overview-device-links" aria-label="Быстрый переход к устройству">
-      {devices.map((item) => {
-        const target = deviceTargetId(item);
-        const { definition } = item;
+function scrollBehavior(): ScrollBehavior {
+  return document.documentElement.dataset.motion === "full" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "smooth" : "instant";
+}
+
+// Only the projected frames are destinations. The links never invoke a widget action.
+export function OverviewWidgetLinks({ projection, width }: { projection: OverviewProjectionResult; width: number }) {
+  const targets = projection.items.filter(isWidgetTarget)
+    .sort((a, b) => a.placement.y - b.placement.y || a.placement.x - b.placement.x);
+  if (!v3VisualSkinEnabled || !targets.length) return null;
+  return <WidgetLinks targets={targets} width={width} />;
+}
+
+function WidgetLinks({ targets, width }: { targets: WidgetTarget[]; width: number }) {
+  const anchor = useRef<HTMLDivElement>(null);
+  const lastTarget = useRef<string | null>(null);
+  const restoreFocus = useRef(false);
+  const [dock, setDock] = useState<HTMLElement | null>(null);
+  const portrait = usePortraitViewport();
+  // Moving a multi-row toolbar would change the scroll offset mid-jump.
+  // Leave room for the return button and, in portrait, the section menu.
+  const toolbarWidth = targets.length * 72;
+  const dockWidth = targets.length * 61 + (portrait ? 136 : 68);
+  const docked = dock !== null && width >= Math.max(640, toolbarWidth, dockWidth);
+
+  useEffect(() => {
+    const route = anchor.current?.closest<HTMLElement>(".v2-route-content");
+    if (!route) return;
+    let visible = false;
+    const update = () => {
+      const scrolled = route.scrollTop > 48;
+      if (scrolled === visible) return;
+      visible = scrolled;
+      setDock(scrolled ? route.parentElement : null);
+    };
+    update();
+    route.addEventListener("scroll", update, { passive: true });
+    return () => route.removeEventListener("scroll", update);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (dock || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    const link = anchor.current?.querySelector<HTMLButtonElement>(`[aria-controls="${lastTarget.current}"]`)
+      ?? anchor.current?.querySelector("button");
+    link?.focus({ preventScroll: true });
+  }, [dock]);
+
+  function jump(id: string) {
+    const frame = document.getElementById(id);
+    if (!frame) return;
+    restoreFocus.current = false;
+    lastTarget.current = id;
+    frame.focus({ preventScroll: true });
+    frame.scrollIntoView({ block: "start", inline: "nearest", behavior: scrollBehavior() });
+  }
+
+  function returnToTop() {
+    restoreFocus.current = true;
+    anchor.current?.closest(".v2-route-content")?.scrollTo({ top: 0, behavior: scrollBehavior() });
+  }
+
+  const links = (
+    <nav className="overview-widget-links" aria-label="Быстрый переход к виджету">
+      {targets.map(item => {
+        const id = widgetTargetId(item);
+        const { title, shortTitle, iconKey } = item.definition;
+        const label = shortTitle && !title.toLowerCase().includes(shortTitle.toLowerCase())
+          ? `${shortTitle} · ${title}` : title;
         return (
-          <button type="button" key={target} aria-controls={target}
-            aria-label={`Перейти к виджету «${definition.title}»`}
-            onClick={() => {
-              const frame = document.getElementById(target);
-              frame?.focus({ preventScroll: true });
-              frame?.scrollIntoView({ block: "center", inline: "nearest" });
-            }}>
-            <Icon name={definition.iconKey} size={19} />
-            <span>{definition.title}</span>
+          <button type="button" key={item.item.instanceId} aria-controls={id} title={title}
+            aria-label={`Перейти к виджету «${label}»`} onClick={() => jump(id)}>
+            <Icon name={iconKey} size={20} />
+            <span>{shortTitle ?? title}</span>
           </button>
         );
       })}
     </nav>
+  );
+
+  return (
+    <>
+      <div className="overview-widget-anchor" ref={anchor} style={{ "--widget-count": targets.length } as CSSProperties}>
+        {!docked && links}
+      </div>
+      {dock && createPortal(
+        <div className="overview-widget-dock">
+          {docked && links}
+          <button type="button" className="overview-back-to-top" aria-label="Вернуться наверх" title="Наверх"
+            onClick={returnToTop}>
+            {!docked && <span>Наверх</span>}
+            <Icon name="arrow-to-top" size={26} />
+          </button>
+        </div>, dock
+      )}
+    </>
   );
 }
 
@@ -115,8 +190,8 @@ export function DashboardGrid({
         {projection.items.map((item, index) => (
           <div
             className="overview-v2-grid-item"
-            {...(!editMode && v3VisualSkinEnabled && isDeviceTarget(item) && {
-              id: deviceTargetId(item), tabIndex: -1, role: "group", "aria-label": item.definition.title
+            {...(!editMode && v3VisualSkinEnabled && isWidgetTarget(item) && {
+              id: widgetTargetId(item), tabIndex: -1, role: "group", "aria-label": item.definition.title
             })}
             key={projection.items.some((other, otherIndex) => otherIndex !== index && other.item.instanceId === item.item.instanceId) ? `${item.item.instanceId}-${index}` : item.item.instanceId}
             data-testid="overview-grid-item"

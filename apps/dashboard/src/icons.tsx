@@ -27,7 +27,7 @@ export type IconName =
   | "hibernate"
   | "economy"
   | "performance"
-  | "menu" | "chevron-up" | "chevron-down" | "chevron-right" | "chevron-left"
+  | "menu" | "arrow-to-top" | "chevron-up" | "chevron-down" | "chevron-right" | "chevron-left"
   | "warning" | "info" | "signal" | "archive" | "apps" | "thermometer"
   | "sun" | "moon" | "sky" | "partly-day" | "partly-night" | "cloud" | "fog" | "rain" | "snow" | "storm"
   | "volume" | "volume-muted" | "television" | "brightness" | "drop" | "bin" | "edit" | "backspace" | "clipboard";
@@ -58,6 +58,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   snow: <><path d="M12 2v20M3.3 7l17.4 10m0-10L3.3 17M9.5 4.5 12 7l2.5-2.5m-5 15L12 17l2.5 2.5M4.2 10.1l3.5-1-.9-3.4m10.4 12.7-.9-3.5 3.5-1m-2.6-8.2-.9 3.4 3.5 1M4.2 13.9l3.5 1-.9 3.5" /></>,
   storm: <><g transform="translate(0 -4)">{smallCloud}</g><path d="m13.5 13-4 5h3l-2 4 6-6h-4Z" /></>,
   menu: <path d="M3 6h18M3 12h13M3 18h18" />,
+  "arrow-to-top": <path d="M5 4h14M12 20V8m-6 6 6-6 6 6" />,
   "chevron-up": <path d="m6 15 6-6 6 6" />,
   "chevron-down": <path d="m6 9 6 6 6-6" />,
   "chevron-right": <path d="m9 5 7 7-7 7" />,

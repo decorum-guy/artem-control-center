@@ -152,7 +152,7 @@
 .skin-v3 .v2-shell .v2-route-header > :is(span, p:not(.section-kicker)) { display: block; max-width: 80ch; margin: 0; color: var(--cc-text-secondary); white-space: normal; text-overflow: clip; overflow: visible; font: 450 14px/20px var(--cc-font-family); }
 /* Keep custom titles and all shortcuts in view, even on a full grid. */
 .skin-v3 .overview-v2-toolbar[data-page-header] {
-  container: overview-toolbar / inline-size;
+  container: overview-toolbar / inline-size; flex-wrap: wrap;
   height: auto; min-height: 48px; margin-bottom: 12px; gap: 12px;
 }
 .skin-v3 .overview-v2-toolbar__copy {
@@ -163,32 +163,82 @@
   max-width: none; white-space: normal; margin: 0; color: var(--cc-text-secondary);
   font: 500 13px/18px var(--cc-font-family);
 }
-.skin-v3 .overview-device-links {
-  display: flex; align-items: center; justify-content: flex-end; gap: 4px;
-  flex-wrap: wrap; min-width: 0;
+.skin-v3 .overview-widget-anchor {
+  --tile: 72px; min-height: 54px;
+  flex: 1 1 0; min-width: min(100%, calc(var(--widget-count) * var(--tile)));
+  max-width: calc(var(--widget-count) * 112px);
 }
-.skin-v3 .overview-device-links button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  min-height: 48px; min-width: 48px; flex: none; padding: 0 12px;
-  border-radius: var(--cc-radius-control); border: 0; color: var(--cc-text-secondary);
-  background: transparent; font: 620 14px/20px var(--cc-font-family);
+.skin-v3 .overview-widget-links {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(var(--tile) - 4px), 1fr));
+  gap: 4px;
 }
-.skin-v3 .overview-device-links button > svg { color: var(--cc-accent); }
-.skin-v3 .overview-device-links button:is(:hover, :focus-visible) { background: var(--cc-selected-bg); color: var(--cc-text); }
-.skin-v3 .overview-device-links button:active { background: var(--cc-pressed); }
-html[data-skin="v3"] .overview-device-links button:focus-visible { outline-offset: -3px; }
-.skin-v3 .overview-v2-grid-item[tabindex]:focus { outline: 2px solid var(--cc-focus); outline-offset: 2px; border-radius: var(--cc-radius-zone); }
-@container overview-toolbar (max-width: 900px) {
-  .skin-v3 .overview-device-links:has(button:nth-child(4)) button > span { display: none; }
+.skin-v3 .overview-widget-links button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: 54px; min-width: 48px; gap: 4px; padding: 5px 2px;
+  border: 1px solid var(--cc-divider); border-radius: var(--cc-radius-control);
+  color: var(--cc-text-secondary); background: var(--cc-surface-1);
+  font: 600 13px/16px var(--cc-font-family);
 }
-@container overview-toolbar (max-width: 640px) {
-  .skin-v3 .overview-device-links button { background: var(--cc-surface-2); padding: 0 10px; }
-  .skin-v3 .overview-device-links button > span { display: none; }
-  .skin-v3 .overview-device-links button > svg { width: 22px; height: 22px; }
+.skin-v3 .overview-widget-links button > svg { color: var(--cc-accent); }
+.skin-v3 .overview-widget-links button:is(:hover, :focus-visible) {
+  border-color: var(--cc-selected-border); background: var(--cc-selected-bg); color: var(--cc-text);
+}
+.skin-v3 .overview-widget-links button:active { background: var(--cc-pressed); }
+html[data-skin="v3"] .overview-widget-links button:focus-visible { outline-offset: -3px; }
+.skin-v3 .overview-v2-grid-item[tabindex] { scroll-margin-block-start: 12px; }
+.skin-v3 .overview-v2-grid-item[tabindex]:focus {
+  outline: 2px solid var(--cc-focus); outline-offset: 2px; border-radius: var(--cc-radius-zone);
+}
+/* The dock takes its own row in the workspace. Its height comes out of
+   the end padding so the scroll range stays stable during a jump. */
+.skin-v3 .v2-shell .v2-route-content.route-content:has(.overview-widget-anchor) {
+  padding-bottom: 84px; scroll-padding-bottom: 84px;
+}
+.skin-v3 .v2-shell .v2-route-content.route-content:has(+ .overview-widget-dock) {
+  padding-bottom: 10px; scroll-padding-bottom: 10px;
+}
+.skin-v3 .overview-widget-dock {
+  order: 4; flex: none; display: flex; align-items: center; justify-content: flex-end;
+  gap: 12px; width: 100%; max-width: 1440px; margin-inline: auto; padding: 9px 20px;
+  background: var(--cc-rail); box-shadow: inset 0 1px var(--cc-divider);
+}
+.skin-v3 .overview-widget-dock .overview-widget-links {
+  display: flex; min-width: 0; flex: 1; justify-content: flex-end;
+}
+.skin-v3 .overview-widget-dock .overview-widget-links button { flex: 1; max-width: 112px; }
+.skin-v3 .overview-back-to-top {
+  flex: none; min-width: 56px; height: 56px; display: flex; justify-content: center;
+  align-items: center; gap: 8px; padding: 0; font: 650 15px/20px var(--cc-font-family);
+  border-radius: var(--cc-radius-control); border: none;
+  background: var(--cc-accent); color: var(--cc-on-accent);
+}
+.skin-v3 .overview-back-to-top:has(span) { padding-inline: 16px; }
+.skin-v3 .overview-back-to-top:hover { background: var(--cc-accent-strong); }
+@media (max-aspect-ratio: 1/1) {
+  .skin-v3 .v2-shell .v2-route-content.route-content:has(.overview-widget-anchor) {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px) + var(--cc-viewport-bottom-inset, 0px));
+    scroll-padding-bottom: 96px;
+  }
+  .skin-v3 .v2-shell .v2-route-content.route-content:has(+ .overview-widget-dock) {
+    padding-bottom: 12px; scroll-padding-bottom: 12px;
+  }
+  .skin-v3 .overview-widget-dock {
+    padding: 12px calc(max(16px, env(safe-area-inset-right, 0px)) + 68px)
+      calc(16px + env(safe-area-inset-bottom, 0px) + var(--cc-viewport-bottom-inset, 0px)) 16px;
+  }
+  .skin-v3 .overview-widget-dock .overview-widget-links button { font-size: 12px; }
+}
+@container overview-toolbar (max-width: 840px) {
+  .skin-v3 .overview-widget-anchor { --tile: 69px; }
+}
+@container overview-toolbar (max-width: 630px) {
+  .skin-v3 .overview-widget-anchor { flex-basis: 100%; }
 }
 @container overview-toolbar (max-width: 460px) {
   .skin-v3 .overview-v2-toolbar__copy { min-width: min(100%, 106px); }
   .skin-v3 .overview-v2-toolbar__copy > p { font-size: 12px; line-height: 16px; }
+  .skin-v3 .overview-widget-links button { font-size: 12px; }
+  .skin-v3 .overview-widget-links:has(button:nth-child(9):last-child) { grid-template-columns: repeat(3, 1fr); }
 }
 .skin-v3 .v2-shell .weather-hero__location[data-page-header] h1 { font-size: 26px; }
 @media (max-aspect-ratio: 1/1) {

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type
 import type { CoffeeDelayedStartRecord, DashboardSnapshot, OverviewLayoutDocument, ServiceSnapshot } from "@artem/contracts";
 import type { ShellNavigationTarget } from "../../Shell";
 import { useNoticeCenter } from "../../NoticeCenter";
-import { DashboardGrid, OverviewDeviceLinks } from "./DashboardGrid";
+import { DashboardGrid, OverviewWidgetLinks } from "./DashboardGrid";
 import { EditToolbar } from "./EditToolbar";
 import { WidgetAppearanceSheet } from "./WidgetAppearanceSheet";
 import { WidgetPicker } from "./WidgetPicker";
@@ -336,7 +336,7 @@ export function OverviewV2Page({
         <h1>{copy("page.overview.title")}</h1>
         {copy("page.overview.subtitle") && <p>{copy("page.overview.subtitle")}</p>}
       </div>
-      <OverviewDeviceLinks projection={projection} />
+      {!layoutLoading && profile === requestedProfile && <OverviewWidgetLinks projection={projection} width={width} />}
     </PageHeader>
   );
 
