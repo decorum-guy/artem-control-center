@@ -23,6 +23,13 @@ async function readBox(locator: Locator) {
   return box!;
 }
 
+async function readRouteBox(route: Locator) {
+  await expect(route).toBeVisible();
+  // The V3 entrance translates the route. Compare its settled position on both sides.
+  await expect(route.page().locator('html[data-skin="v3"] [data-route-transition="enter"]')).toHaveCount(0);
+  return readBox(route);
+}
+
 async function expectStableBox(before: NonNullable<Awaited<ReturnType<Locator["boundingBox"]>>>, after: NonNullable<Awaited<ReturnType<Locator["boundingBox"]>>>) {
   expect(after.x).toBeCloseTo(before.x, 0);
   expect(after.y).toBeCloseTo(before.y, 0);
@@ -37,13 +44,12 @@ function artifactDirectory(testInfo: { outputPath: (name: string) => string }): 
 test("NoticeCenter is a fixed root overlay and does not reflow the route", async ({ page }) => {
   await page.goto("/overview?theme=night");
   const route = page.getByTestId(overviewRouteTestId);
-  await expect(route).toBeVisible();
-  const before = await readBox(route);
+  const before = await readRouteBox(route);
 
   await page.goto("/overview?theme=night&b0=triple-notice");
   const stack = page.getByTestId("global-notice-stack");
   await expect(stack).toBeVisible();
-  const after = await readBox(route);
+  const after = await readRouteBox(route);
   await expectStableBox(before, after);
 
   const stackBox = await readBox(stack);
@@ -138,7 +144,8 @@ test("shared Sheet keeps route geometry, focus, inert background, collision safe
   const opener = page.getByRole("button", { name: "Проект", exact: true });
   await expect(opener).toBeVisible();
   const route = page.getByTestId("route-tasks");
-  const before = await readBox(route);
+  await expect(route.getByTestId("planning-task-list")).toBeVisible();
+  const before = await readRouteBox(route);
   await opener.focus();
   await opener.press("Enter");
 
@@ -153,7 +160,7 @@ test("shared Sheet keeps route geometry, focus, inert background, collision safe
   const noticeStack = page.getByTestId("global-notice-stack");
   const noticeBox = await readBox(noticeStack);
   expect(noticeBox.x + noticeBox.width).toBeLessThanOrEqual(sheetBox.x - 8);
-  await expectStableBox(before, await readBox(route));
+  await expectStableBox(before, await readRouteBox(route));
 
   await expect(page.locator(".app")).toHaveAttribute("inert", "");
   expect(await page.evaluate(() => ({
@@ -229,7 +236,9 @@ test("Weather management uses a non-reflow Sheet and retains existing operations
   await page.goto("/weather");
   const weather = page.getByTestId("route-weather");
   const trigger = page.getByRole("button", { name: "Управление" });
-  const before = await readBox(weather);
+  // The toolbar is already interactive while the forecast is still a skeleton.
+  await expect(weather.getByTestId(visualShellEnabled ? "weather-daily-zone" : "weather-hero")).toBeVisible();
+  const before = await readRouteBox(weather);
   await trigger.focus();
   await trigger.press("Enter");
 
@@ -237,7 +246,7 @@ test("Weather management uses a non-reflow Sheet and retains existing operations
   await expect(sheet).toBeVisible();
   await expect(weather.locator(".weather-location-manager")).toHaveCount(0);
   await expect(sheet.locator(".weather-location-manager")).toBeVisible();
-  await expectStableBox(before, await readBox(weather));
+  await expectStableBox(before, await readRouteBox(weather));
   const sheetBox = await readBox(sheet);
   expect(sheetBox.width).toBeCloseTo(560, 0);
   await sheet.getByRole("button", { name: /Сохранить/ }).first().click();
