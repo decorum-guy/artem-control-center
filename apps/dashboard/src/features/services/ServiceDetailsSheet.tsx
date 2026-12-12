@@ -33,7 +33,6 @@ export function ServiceDetailsSheet({
     <Sheet
       title={service.title}
       eyebrow="Сведения о сервисе"
-      description="Состояние и доступные действия сервиса."
       onClose={onClose}
       testId="service-details-sheet"
     >
@@ -50,7 +49,7 @@ export function ServiceDetailsSheet({
         {typeof checkedAt === "string" && <div><dt>Страницу проверили</dt><dd><time dateTime={checkedAt}>{formatPanelDate(checkedAt)}</time></dd></div>}
         <div><dt>Сводка</dt><dd>{service.summary}</dd></div>
         <div><dt>Источник</dt><dd>{sourceLabels[service.source]}</dd></div>
-        <div><dt>Свежесть</dt><dd>{service.presentation?.freshnessLabel ?? "не указана"}</dd></div>
+        <div><dt>Обновление данных</dt><dd>{service.presentation?.freshnessLabel ?? "нет данных"}</dd></div>
         {service.presentation?.environment && <div><dt>Среда</dt><dd>{service.presentation.environment}</dd></div>}
       </dl>
 
@@ -82,14 +81,13 @@ export function ServiceDetailsSheet({
           <HomeAssistantMaintenance target={maintenance} />
         ) : service.actions.length ? (
           <>
-            <p>Зарегистрированные возможности:</p>
+            <p>В панели нельзя выполнить эти действия.</p>
             <ul className="service-details-sheet__capabilities">
               {service.actions.map((action) => <li key={action.id}>{action.title}</li>)}
             </ul>
-            <p className="service-details-sheet__muted">Исполнитель этой операции в панели не предусмотрен.</p>
           </>
         ) : (
-          <p className="service-details-sheet__muted">Управление не предусмотрено.</p>
+          <p className="service-details-sheet__muted">Доступен только просмотр.</p>
         )}
       </section>
     </Sheet>

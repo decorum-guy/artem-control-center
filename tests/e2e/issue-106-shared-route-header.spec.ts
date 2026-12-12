@@ -11,6 +11,7 @@ type HeaderMetrics = {
 };
 
 async function measureHeader(header: Locator): Promise<HeaderMetrics> {
+  await expect(header.page().locator('html[data-skin="v3"] [data-route-transition="enter"]')).toHaveCount(0);
   return header.evaluate((element) => {
     const rect = (node: Element | null) => {
       if (!node) throw new Error("Expected route header child");
@@ -53,7 +54,7 @@ test.describe("#106 shared compact route header", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     const routes = [
       ["/home", "home-v2-toolbar", "Дом", "Устройства и подтверждённые действия"],
-      ["/services", "services-v2-toolbar", "Сервисы", "Внимание, свежесть и безопасные сведения"],
+      ["/services", "services-v2-toolbar", "Сервисы", "Состояние и управление"],
       ["/system", "system-v2-toolbar", "Система", null]
     ] as const;
 
