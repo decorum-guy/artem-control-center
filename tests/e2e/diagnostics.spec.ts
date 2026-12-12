@@ -64,7 +64,7 @@ test.describe("owner diagnostics surface", () => {
     await page.goto("/overview");
     const header = page.getByTestId("product-header");
     await expect(header).toBeVisible();
-    await expect(page.locator(".v2-header-system")).toContainText("требуют внимания");
+    await expect(page.locator(".v2-header-system")).toContainText("1 требует внимания");
     await page.locator(".v2-header-system").click();
     await expect(page.getByTestId("route-system")).toBeVisible();
     await expect(page.getByTestId("system-problem-details")).toBeVisible();

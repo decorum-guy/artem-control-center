@@ -133,7 +133,7 @@ export function ClimateControl({
   const { guardMutation, locked } = useInteractionLock();
   const { showNotice } = useNoticeCenter();
   const [availability, setAvailability] = useState<HomeAssistantActionAvailability | null>(null);
-  const [apiAvailable, setApiAvailable] = useState(false);
+  const [availabilityFailed, setAvailabilityFailed] = useState(false);
   const data = climateData(service);
   const climateLive = service.health === "healthy" && data.available !== false && data.stale !== true;
   const minimumTemperature = 16;
@@ -171,13 +171,13 @@ export function ClimateControl({
       const next = await fetchHomeAssistantActionAvailability(signal);
       if (isLatest()) {
         setAvailability(next);
-        setApiAvailable(true);
+        setAvailabilityFailed(false);
       }
       return signal.aborted ? null : next;
     } catch {
       if (isLatest()) {
         setAvailability(null);
-        setApiAvailable(false);
+        setAvailabilityFailed(true);
       }
       return null;
     }
@@ -279,6 +279,7 @@ export function ClimateControl({
     return on ? HOME_CLIMATE_POWER_OFF : HOME_CLIMATE_POWER_ON;
   };
   const powerAction = powerFor(submitted);
+  const availabilityNote = availabilityFailed ? "Управление недоступно" : "Проверяем доступность управления…";
   const stateLabel = climateHvacLabels[state] ?? "Состояние неизвестно";
   const statusLabel = !climateLive
     ? service.health === "stale" || data.stale ? "Данные устарели" : "Недоступен"
@@ -333,7 +334,7 @@ export function ClimateControl({
           aria-pressed={state !== "off"}
           aria-busy={powerPending}
           onClick={() => submit({ id: powerFor(queue.pending()) })}
-          title={availability?.actions[powerAction] ? climateAvailabilityCopy(availability.actions[powerAction].availability, explainAvailability) : "Проверяем доступность"}
+          title={availability?.actions[powerAction] ? climateAvailabilityCopy(availability.actions[powerAction].availability, explainAvailability) : availabilityNote}
         >
           {powerPending ? <Icon name="refresh" size={20} className="climate-control__pending-icon" /> : <Icon name="power" size={22} />}
         </button>
@@ -401,7 +402,7 @@ export function ClimateControl({
           </SelectField>
         </label>
       </div>
-      {!apiAvailable && interactive && <span className="climate-control__api-note">Проверяем доступность управления…</span>}
+      {!availability && interactive && climateLive && <span className="climate-control__api-note">{availabilityNote}</span>}
     </section>
   );
 }

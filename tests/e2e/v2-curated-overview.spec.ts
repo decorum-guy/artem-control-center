@@ -300,6 +300,11 @@ async function expectHealthGeometry(page: Page) {
 }
 
 test.describe("PR4 curated Overview", () => {
+  // A background snapshot may still be in route.fetch when the last assertion finishes.
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: "wait" });
+  });
+
   test.beforeEach(async ({ page }) => {
     test.skip(!overviewV2Enabled || !visualShellEnabled, "Run with both PR4 flags enabled.");
     rogStatus = "online";
@@ -506,7 +511,7 @@ test.describe("PR4 curated Overview", () => {
     await page.goto("/overview?scenario=ha-degraded&theme=night");
     await waitForOverview(page);
     await expect(page.getByTestId("connectivity-recovery-surface")).toHaveCount(0);
-    await expect(page.getByTestId("overview-health-widget")).toContainText("требуют внимания");
+    await expect(page.getByTestId("overview-health-widget")).toContainText("2 требуют внимания");
     await expectHealthGeometry(page);
     await expect(page.getByTestId("overview-health-recovery-unavailable")).toHaveText("Восстановление недоступно");
     await expectNoOverflow(page);
@@ -645,7 +650,7 @@ test.describe("PR4 curated Overview", () => {
     await expect(planning).toHaveAttribute("data-visible-item-count", "3");
     await expect(planning.locator(".planning-row")).toHaveCount(3);
     await expect(page.getByTestId("overview-climate-widget")).toContainText("Кондиционер");
-    await expect(page.getByTestId("overview-health-widget")).toContainText("требуют внимания");
+    await expect(page.getByTestId("overview-health-widget")).toContainText("1 требует внимания");
     await expectNoOverflow(page);
   });
 

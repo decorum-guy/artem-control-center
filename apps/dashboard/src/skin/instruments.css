@@ -1,9 +1,11 @@
 /* The dial sits behind the manifest-owned artwork. Its reading and active rim
    come from the device snapshot; the idle pedestal remains unlit. */
-.skin-v3 .v2-shell .coffee-panel {
-  --cc-instrument-ink: var(--cc-text-muted);
+.skin-v3 .coffee-panel { --cc-instrument-ink: var(--cc-text-muted); }
+.skin-v3 .v2-shell .coffee-panel[data-stage] {
   isolation: isolate;
   position: relative;
+  background: radial-gradient(ellipse at 82% 60%, color-mix(in srgb, var(--cc-instrument-ink) 14%, transparent), transparent 56%),
+    var(--cc-glass);
 }
 .skin-v3 .coffee-panel[data-stage="warming"] { --cc-instrument-ink: var(--cc-heat); }
 .skin-v3 .coffee-panel[data-stage="ready"] { --cc-instrument-ink: var(--cc-success); }
@@ -18,14 +20,18 @@
   min-height: 0;
   padding: 0;
   transform: none;
-  border: 1px solid var(--cc-divider);
-  border-radius: var(--cc-radius-surface);
-  background:
-    linear-gradient(115deg, transparent 4%, color-mix(in srgb, var(--cc-instrument-ink) 12%, transparent) 13%, transparent 24% 68%, color-mix(in srgb, var(--cc-instrument-ink) 8%, transparent) 78%, transparent 92%),
-    radial-gradient(ellipse at 50% 74%, color-mix(in srgb, var(--cc-instrument-ink) 19%, transparent), transparent 65%),
-    linear-gradient(147deg, var(--cc-surface-2), var(--cc-canvas));
-  box-shadow: inset 0 1px var(--cc-edge-light), inset 0 -1px var(--cc-divider);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
+.skin-v3 .coffee-panel:not([data-coffee-active="true"])::before { content: none; }
+.skin-v3 .coffee-panel[data-stage="warming"]::before { background: var(--cc-heat); box-shadow: none; }
+.skin-v3 .coffee-panel[data-stage="warming"] .coffee-progress__track span { --cc-coffee-progress-color: var(--cc-heat); }
+.skin-v3 .v2-shell .coffee-panel .coffee-panel__state > span { font: 500 14px/19px var(--cc-font-family); }
+.skin-v3 .v2-shell .coffee-panel .coffee-authority { color: var(--cc-text-muted); font: 530 12px/16px var(--cc-font-family); }
+.skin-v3 .coffee-panel--overview[data-overview-size-variant="standard"] .coffee-panel__copy { padding-inline: clamp(12px, 1.6vw, 22px) 10px; }
+.skin-v3 .coffee-panel[data-stage="off"] .coffee-panel__state { margin-block: auto; }
+.skin-v3 .coffee-panel .coffee-action-row .primary-action { font-size: 16px; font-weight: 700; }
 .skin-v3 .cc-coffee-dial {
   --cc-gauge-size: calc(1.1 * min(87cqw, 79cqh, 222px));
   position: absolute;
@@ -80,7 +86,7 @@ html[data-skin="v3"] .coffee-asset[data-image-visible="true"] .cc-coffee-motion 
   }
 }
 .skin-v3 .v2-shell .coffee-panel__state strong { font: 500 clamp(21px, 2.2vw, 28px)/1.14 var(--cc-font-family); letter-spacing: -.04em; }
-.skin-v3 .coffee-authority, .skin-v3 .coffee-panel__state > span, .skin-v3 .coffee-progress output { font-family: var(--cc-font-mono); }
+.skin-v3 .coffee-progress output { font-family: var(--cc-font-mono); }
 .skin-v3 .coffee-panel:is([data-stage="warming"],[data-stage="ready"]) .coffee-panel__state strong { color: var(--cc-instrument-ink); }
 .skin-v3 .v2-shell :is(.climate-control,.kettle-control,.light-strip,.station-mini-widget)[data-instrument-active="true"] {
   border-color: color-mix(in srgb, var(--cc-accent) 44%, transparent);
@@ -132,7 +138,24 @@ html[data-skin="v3"] .coffee-asset[data-image-visible="true"] .cc-coffee-motion 
 }
 .skin-v3 .station-mini-widget__art { border-radius: 50%; background: radial-gradient(ellipse at center, var(--cc-surface-2), transparent 71%); }
 html[data-skin="v3"] .station-presets__secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-.skin-v3 .overview-health-widget__aggregate { font: 500 21px/1.24 var(--cc-font-family); }
+.skin-v3 .overview-health-widget { container-type: inline-size; gap: 4px; }
+.skin-v3 .overview-health-widget__aggregate { color: var(--cc-text-secondary); font: 600 15px/20px var(--cc-font-family); }
+.skin-v3 .overview-health-widget__aggregate span { color: var(--cc-warning); }
+.skin-v3 .overview-health-widget__incident { border: none; padding: 0; }
+.skin-v3 .overview-health-widget__footer { border-top: 1px solid var(--cc-divider); }
+.skin-v3 .overview-health-widget__footer > span:first-child { white-space: normal; overflow-wrap: anywhere; }
+.skin-v3 .overview-health-widget__recovery-slot { flex: 0 1 200px; min-width: 0; }
+.skin-v3 .overview-health-widget__recovery-state { white-space: normal; }
+.skin-v3 .overview-health-widget__recovery { max-width: 100%; }
+@container (max-width: 320px) {
+  .skin-v3 .overview-health-widget__footer { font-size: 12px; gap: 4px; }
+  .skin-v3 .overview-health-widget__recovery-slot { flex-basis: 50%; min-width: 120px; }
+}
+.skin-v3 .planning-card .planning-row__label {
+  font: 600 12px/16px var(--cc-font-family); text-transform: none; letter-spacing: 0;
+}
+.skin-v3 .planning-card .planning-row--overdue .planning-row__label { color: var(--cc-warning); }
+.skin-v3 .planning-card .planning-row--overdue .planning-row__meta { color: var(--cc-text-secondary); }
 .skin-v3 .overview-rog-widget__freshness, .skin-v3 .planning-card time { font-family: var(--cc-font-mono); }
 .skin-v3 .overview-edit-frame--selected { outline: 2px solid var(--cc-accent); outline-offset: -2px; }
 .skin-v3 .overview-edit-frame--invalid { outline-color: var(--cc-danger); }

@@ -386,7 +386,7 @@ export function PlanningOverviewCard({
               <PlanningRow
                 key={`${entry.kind}-${index}`}
                 testId={testId}
-                className={className}
+                className={entry.overdue ? `${className} planning-row--overdue` : className}
                 emphasis={emphasis}
                 dataState={rowState}
                 label={isUnavailableStatus ? "Задачи" : entry.overdue && kindOccurrence === 1 ? `Просрочено: ${overdueCount}` : "Задача"}

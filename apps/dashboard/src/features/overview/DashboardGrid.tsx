@@ -1,36 +1,13 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import type { OverviewLayoutItem } from "@artem/contracts";
+import type { CSSProperties, ReactNode } from "react";
+import { Icon } from "../../icons";
+import { v3VisualSkinEnabled } from "../../visualShellConfig";
 import { ErrorBoundary } from "../../ErrorBoundary";
 import { OverviewUnavailableWidget, TrustedOverviewWidget } from "./overviewRenderers";
 import type { OverviewRuntimeContext } from "./overviewRuntime";
-import {
-  projectOverviewLayout,
-  type OverviewProjectionItem
-} from "./layoutValidation";
+import type { OverviewProjectionResult, OverviewProjectionItem } from "./layoutValidation";
 import { EditableWidgetFrame } from "./EditableWidgetFrame";
 import { usePortraitViewport } from "../../viewportLayout";
-import { resolveOverviewWidgetSize } from "./overviewRegistry";
-
-function useMeasuredWidth(elementRef: RefObject<HTMLElement | null>): number {
-  const [width, setWidth] = useState(1064);
-
-  useLayoutEffect(() => {
-    const element = elementRef.current;
-    if (!element) return undefined;
-
-    const update = () => setWidth(Math.max(0, element.clientWidth));
-    update();
-    if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver(update);
-      observer.observe(element);
-      return () => observer.disconnect();
-    }
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, [elementRef]);
-
-  return width;
-}
+import { resolveOverviewWidgetSize, type OverviewWidgetDefinition } from "./overviewRegistry";
 
 function gridItemStyle(item: OverviewProjectionItem): CSSProperties {
   return {
@@ -53,8 +30,43 @@ function renderProjectionItem(
   );
 }
 
+function isDeviceTarget(item: OverviewProjectionItem): item is OverviewProjectionItem & { definition: OverviewWidgetDefinition } {
+  return item.state === "rendered" && item.definition?.category === "Дом";
+}
+
+function deviceTargetId(item: OverviewProjectionItem): string {
+  return `overview-device-${item.canonicalIndex}`;
+}
+
+// Use the same projection as the grid. Hidden devices and fallback tiles never
+// become shortcuts, and moving focus to the frame cannot issue a command.
+export function OverviewDeviceLinks({ projection }: { projection: OverviewProjectionResult }) {
+  const devices = projection.items.filter(isDeviceTarget);
+  if (!v3VisualSkinEnabled || devices.length < 2) return null;
+  return (
+    <nav className="overview-device-links" aria-label="Быстрый переход к устройству">
+      {devices.map((item) => {
+        const target = deviceTargetId(item);
+        const { definition } = item;
+        return (
+          <button type="button" key={target} aria-controls={target}
+            aria-label={`Перейти к виджету «${definition.title}»`}
+            onClick={() => {
+              const frame = document.getElementById(target);
+              frame?.focus({ preventScroll: true });
+              frame?.scrollIntoView({ block: "center", inline: "nearest" });
+            }}>
+            <Icon name={definition.iconKey} size={19} />
+            <span>{definition.title}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
 export function DashboardGrid({
-  items,
+  projection,
   className,
   runtime,
   editMode = false,
@@ -68,7 +80,7 @@ export function DashboardGrid({
   onOpenAppearance,
   onAnnounce
 }: {
-  items: readonly OverviewLayoutItem[];
+  projection: OverviewProjectionResult;
   className?: string;
   runtime: OverviewRuntimeContext;
   editMode?: boolean;
@@ -82,11 +94,7 @@ export function DashboardGrid({
   onOpenAppearance?: (instanceId: string) => void;
   onAnnounce?: (message: string) => void;
 }): ReactNode {
-  const shellRef = useRef<HTMLElement | null>(null);
-  const workspaceWidth = useMeasuredWidth(shellRef);
   const portrait = usePortraitViewport();
-  const projection = useMemo(() => projectOverviewLayout(items, workspaceWidth, portrait),
-    [items, workspaceWidth, portrait]);
   const profileStyle = {
     "--overview-grid-columns": String(projection.profile.columns),
     "--overview-grid-row-height": typeof projection.profile.rowHeight === "number"
@@ -97,7 +105,6 @@ export function DashboardGrid({
 
   return (
     <section
-      ref={shellRef}
       className={["overview-v2-grid-shell", className].filter(Boolean).join(" ")}
       data-testid="overview-grid"
       data-grid-profile={projection.profile.id}
@@ -108,6 +115,9 @@ export function DashboardGrid({
         {projection.items.map((item, index) => (
           <div
             className="overview-v2-grid-item"
+            {...(!editMode && v3VisualSkinEnabled && isDeviceTarget(item) && {
+              id: deviceTargetId(item), tabIndex: -1, role: "group", "aria-label": item.definition.title
+            })}
             key={projection.items.some((other, otherIndex) => otherIndex !== index && other.item.instanceId === item.item.instanceId) ? `${item.item.instanceId}-${index}` : item.item.instanceId}
             data-testid="overview-grid-item"
             data-instance-id={item.item.instanceId}

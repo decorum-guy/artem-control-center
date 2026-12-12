@@ -11,6 +11,8 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 720, height: 1280
     const climate = page.locator(".climate-control").first();
     const note = climate.locator(".climate-control__api-note");
     await expect(note).toBeVisible();
+    await expect(note).toHaveText("Управление недоступно");
+    await expect(climate.getByTestId("climate-power-overview")).toBeDisabled();
     const selectors = climate.locator(".cc-select");
     await expect(selectors).toHaveCount(2);
     await expect(selectors.first()).toHaveAccessibleName(/Режим кондиционера/);

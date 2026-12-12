@@ -173,7 +173,7 @@ test("captures Overview day/night review states with contained controls", async 
   await overview(page, "ha-degraded");
   const health = page.getByTestId("overview-health-widget");
   await expect(health.locator(".overview-health-widget__incident")).toBeVisible();
-  await expect(health).toContainText("Backup");
+  await expect(health.locator(".overview-health-widget__footer")).toContainText("Копии недоступны");
   await expect(health.getByTestId("overview-health-recovery-unavailable")).toBeVisible();
   await expect(health.getByTestId("overview-health-recovery")).toHaveCount(0);
   await page.screenshot({ path: path.join(artifactDir, "overview-night-service-attention.png"), animations: "disabled" });

@@ -314,7 +314,12 @@ export function App() {
       targetQuery.forEach((value, name) => query.set(name, value));
     }
     const search = query.toString();
-    window.history.pushState({}, "", `${nextRoute}${search ? `?${search}` : ""}`);
+    const url = `${nextRoute}${search ? `?${search}` : ""}`;
+    if (url === window.location.pathname + window.location.search + window.location.hash) {
+      document.querySelector(".route-content")?.scrollTo({ top: 0 });
+      return;
+    }
+    window.history.pushState({}, "", url);
     setRoute(nextRoute);
   }
 

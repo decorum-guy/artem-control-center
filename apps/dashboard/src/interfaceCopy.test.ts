@@ -27,7 +27,7 @@ function response(overrides: unknown = {
 describe("interface copy contract", () => {
   it("resolves shipped defaults and page field identities", () => {
     expect(copyFromCatalog(defaultInterfaceCopyCatalog, "navigation.overview")).toBe("Обзор");
-    expect(copyFromCatalog(defaultInterfaceCopyCatalog, "page.overview.subtitle")).toBe("Сегодня, всё важное в первом экране");
+    expect(copyFromCatalog(defaultInterfaceCopyCatalog, "page.overview.subtitle")).toBe("Дом, дела и сервисы");
     expect(pageTitleField("calendar")).toBe("page.calendar.title");
     expect(pageSubtitleField("calendar")).toBe("page.calendar.subtitle");
   });
