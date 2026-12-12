@@ -7,6 +7,21 @@
   background: radial-gradient(ellipse at 82% 60%, color-mix(in srgb, var(--cc-instrument-ink) 14%, transparent), transparent 56%),
     var(--cc-glass);
 }
+.skin-v3 .v2-shell .coffee-panel--overview[data-stage] {
+  background: var(--cc-surface-1);
+}
+.skin-v3 .v2-shell .overview-v2-grid-item > .coffee-panel--overview[data-stage] {
+  box-shadow: inset 0 10px 24px -11px rgb(0 6 18 / 42%), inset 0 6px 14px -7px rgb(0 6 18 / 27%),
+    inset 0 -1px 0 var(--cc-edge-light), var(--cc-panel-shadow);
+}
+.skin-v3 .coffee-floor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: -1;
+}
 .skin-v3 .coffee-panel[data-stage="warming"] { --cc-instrument-ink: var(--cc-heat); }
 .skin-v3 .coffee-panel[data-stage="ready"] { --cc-instrument-ink: var(--cc-success); }
 .skin-v3 .coffee-panel[data-stage="running_too_long"] { --cc-instrument-ink: var(--cc-warning); }
@@ -43,8 +58,32 @@
 }
 .skin-v3 .cc-coffee-dial .cc-gauge-track { stroke: color-mix(in srgb, var(--cc-text-muted) 32%, transparent); }
 .skin-v3 .cc-coffee-dial .cc-gauge-track--dashed { stroke: var(--cc-tone); }
-/* The dial belongs to the glass. The photo and its plinth share the user's
-   placement and zoom, then animate together around their optical center. */
+/* Shared optical drop preserves the owner's independent trim and scale. */
+.skin-v3 .coffee-panel--overview .coffee-asset[data-image-visible="true"] {
+  translate: 0 min(5px, 2cqh);
+}
+.skin-v3 .coffee-panel--overview .coffee-asset[data-image-visible="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 5% 0 2%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgb(0 6 16 / 32%), rgb(0 6 16 / 12%) 54%, transparent 71%);
+  pointer-events: none;
+}
+@keyframes cc-coffee-lift {
+  from { translate: 0 0; }
+  to { translate: 0 -4px; }
+}
+@keyframes cc-coffee-float {
+  0%, 100% { translate: 0 -4px; }
+  50% { translate: 0 -6.5px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-skin="v3"][data-motion="full"]:not([data-page-hidden])
+  .coffee-panel--overview[data-stage="ready"] .cc-coffee-motion[data-phase="ready"] > .coffee-asset__image {
+    animation: cc-coffee-lift 500ms ease-in-out 420ms, cc-coffee-float 5s ease-in-out 920ms infinite;
+  }
+}
 .skin-v3 .cc-coffee-position {
   --model-width: min(61cqw, 44cqh, 155px);
   --travel-x: max(0px, calc(50cqw - var(--model-width) * var(--cc-coffee-image-scale) * .55 - 3px));
