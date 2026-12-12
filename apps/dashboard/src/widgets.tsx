@@ -1,4 +1,5 @@
 import { v3VisualSkinEnabled } from "./visualShellConfig";
+import { CoffeeFloor } from "./CoffeeFloor";
 import { RingGauge, type RingReading } from "./ui/RingGauge";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type {
@@ -392,6 +393,7 @@ export function CoffeeWidget({
         "--cc-coffee-state-ready-x": `${appearance.stateReadyXOffsetPx}px`
       } as CSSProperties}
     >
+      {v3VisualSkinEnabled && variant === "overview" && appearance.showImage && <CoffeeFloor />}
       <div className="coffee-panel__status" data-testid="coffee-online-status">
         <HealthMark health={service.health} compact healthyLabel="Онлайн" />
       </div>
