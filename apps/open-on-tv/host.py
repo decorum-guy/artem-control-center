@@ -51,11 +51,15 @@ def dispatch(message):
         raw, code = result.stdout.rsplit(b"\n", 1)
         if code in (b"400", b"422"):
             return "invalid"
-        outcome = json.loads(raw).get("outcome")
+        reply = json.loads(raw)
+        outcome = reply.get("outcome")
         if outcome in ("offline", "busy", "invalid", "unauthorized"):
             return outcome
-        if code == b"200" and outcome in ("app-open", "sent"):
-            return outcome
+        if code == b"200":
+            if outcome == "app-open" and reply.get("linkRequested") is True:
+                return "app-open"
+            if outcome == "sent":
+                return "sent"
     except (ValueError, AttributeError):
         pass
     return "unconfirmed"

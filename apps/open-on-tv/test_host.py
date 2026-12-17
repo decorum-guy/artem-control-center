@@ -13,7 +13,8 @@ import host
 
 class BridgeTest(unittest.TestCase):
     def test_permissions_and_identity(self):
-        manifest = json.loads((Path(__file__).parent / "extension/manifest.json").read_text())
+        manifest = json.loads((Path(__file__).parent / "extension/manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "Открыть на ТВ")
         self.assertEqual(set(manifest["permissions"]), {"activeTab", "contextMenus", "nativeMessaging"})
         self.assertNotIn("host_permissions", manifest)
         self.assertNotIn("content_scripts", manifest)
@@ -24,7 +25,7 @@ class BridgeTest(unittest.TestCase):
     @patch("host.subprocess.run")
     def test_message(self, run):
         url = "https://example.com/?q=%20&b=4#test"
-        run.return_value = subprocess.CompletedProcess([], 0, b'{"outcome":"app-open"}\n200')
+        run.return_value = subprocess.CompletedProcess([], 0, b'{"outcome":"app-open","linkRequested":true}\n200')
         raw = json.dumps({"url": url}).encode()
         message = struct.pack("<I", len(raw)) + raw
         for origin, data in [("other", message), (host.ORIGIN, message[:-1]),
@@ -53,9 +54,14 @@ class BridgeTest(unittest.TestCase):
     def test_failed_or_uncertain(self, run):
         for raw, expected in [(b'{"outcome":"busy"}\n409', "busy"),
                               (b'{"outcome":"sent"}\n500', "unconfirmed"),
+                              (b'{"outcome":"app-open"}\n200', "unconfirmed"),
+                              (b'{"outcome":"app-open","linkRequested":false}\n200', "unconfirmed"),
+                              (b'{"outcome":"app-open","linkRequested":1}\n200', "unconfirmed"),
+                              (b'{"outcome":"sent"}\n200', "sent"),
                               (b"invalid", "unconfirmed")]:
             run.return_value = subprocess.CompletedProcess([], 0, raw)
             self.assertEqual(host.dispatch({"url": "http://example.org/"}), expected)
+        run.reset_mock()
         run.side_effect = subprocess.TimeoutExpired([], 1)
         self.assertEqual(host.dispatch({"url": "https://example.org/"}), "unconfirmed")
-        self.assertEqual(run.call_count, 4)
+        run.assert_called_once()

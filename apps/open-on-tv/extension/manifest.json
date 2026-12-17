@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Открыть на ТВ",
   "description": "Открывает текущую страницу или выбранную ссылку в браузере телевизора через домашнюю панель.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtq4OMMVeK7N2d9741jOqXwIx4wm2noci4+oqD+KV3Qa/K3mrTaTOslOIgxgS97IcDvAOg1qOBEqgJ+Ksx6h5Wm60akIpqHj3yIe27d/dfvznYCM2obYjru+GaQNgvhZML/SpKBos9oxiYTEN0k1K0/Z9k5Ve+PeZqH99TS3SfRib8JYuJ+0a0ZzsIQaWyjMmF2M2TpPz3IG76+ZzsGk+rt1f6RxT0N1mLMkHUW+6lY3ZIkVpmdlUVY946hlGbqot9hLzaVqrAmDJ1TeafnnvaZGskW9Q5iq90XBjj5nzvVOUlX3QDIIPjpTAKx5Mj6RdM7cLStd0R3sba+x/yx33TwIDAQAB",
   "permissions": ["activeTab", "contextMenus", "nativeMessaging"],
   "background": { "service_worker": "worker.js" },

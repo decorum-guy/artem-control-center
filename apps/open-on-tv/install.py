@@ -24,7 +24,7 @@ def put(path, data, mode=0o600):
 def install():
     manifest = HOSTS / (NAME + ".json")
     bridge = ROOT / "host.py"
-    if manifest.exists() and json.loads(manifest.read_text()).get("path") != str(bridge):
+    if manifest.exists() and json.loads(manifest.read_text(encoding="utf-8")).get("path") != str(bridge):
         raise SystemExit("Native host name already in use")
     registration = {
         "name": NAME, "description": "Open on TV", "type": "stdio",
