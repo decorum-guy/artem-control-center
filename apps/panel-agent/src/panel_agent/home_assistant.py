@@ -147,7 +147,7 @@ class HomeAssistantAdapter:
                 timeout=3, follow_redirects=False, trust_env=False, transport=self._transport,
                 limits=httpx.Limits(max_connections=4, max_keepalive_connections=2, keepalive_expiry=40),
             )
-        response = await self._native_report_client.post(f"/api/events/{kind}", json=report)
+        response = await self._native_report_client.post("/api/services/artem_panel/report", json={"kind": kind, "report": report})
         response.raise_for_status()
 
     def set_panel_brightness_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
@@ -180,7 +180,7 @@ class HomeAssistantAdapter:
             trust_env=False,
             transport=self._transport,
         ) as client:
-            response = await client.post(f"/api/events/{PANEL_BRIGHTNESS_STATE_EVENT}", json=report)
+            response = await client.post("/api/services/artem_panel/report", json={"kind": PANEL_BRIGHTNESS_STATE_EVENT, "report": report})
             response.raise_for_status()
 
     async def respond_to_yandex_intent(self, text: str) -> None:
@@ -904,7 +904,7 @@ class HomeAssistantAdapter:
         if brightness_requested:
             await socket.send(json.dumps({
                 "id": _PANEL_BRIGHTNESS_SUBSCRIPTION_ID,
-                "type": "subscribe_events",
+                "type": "artem_panel/subscribe",
                 "event_type": PANEL_BRIGHTNESS_COMMAND_EVENT,
             }))
         self._native_devices_subscribed = False
@@ -912,7 +912,7 @@ class HomeAssistantAdapter:
         if native_requested:
             await socket.send(json.dumps({
                 "id": _NATIVE_DEVICES_SUBSCRIPTION_ID,
-                "type": "subscribe_events",
+                "type": "artem_panel/subscribe",
                 "event_type": NATIVE_COMMAND,
             }))
         for message in pre_ack_events:
