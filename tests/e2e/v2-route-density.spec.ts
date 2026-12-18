@@ -276,7 +276,7 @@ test.describe("Control Center V2 PR7 route density", () => {
     expect(coffeeGeometry!.image.top).toBeGreaterThanOrEqual(coffeeGeometry!.asset.top - 1);
     expect(coffeeGeometry!.image.bottom).toBeLessThanOrEqual(coffeeGeometry!.asset.bottom + 1);
     expect(coffeeGeometry!.objectFit).toBe("contain");
-    expect(coffeeGeometry!.naturalRatio).toBeCloseTo(1024 / 1536, 2);
+    expect(coffeeGeometry!.naturalRatio).toBe(1); // Square MaraX3 source, fitted inside the reserved slot.
 
     const coffee = await page.getByTestId("widget-coffee-machine").boundingBox();
     const kettle = await kettleControl.boundingBox();
