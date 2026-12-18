@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import importlib.util
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,11 +54,12 @@ def test_native_payload_has_no_generic_or_shutdown_command(action, params):
 
 def test_native_reports_share_transport_and_do_not_replay_after_uncertain_post(tmp_path):
     async def run():
-        paths = []
+        reports = []
         def handle(request):
             assert request.headers["authorization"] == "Bearer test-token"
-            paths.append(request.url.path)
-            if len(paths) == 2:
+            assert request.url.path == "/api/services/artem_panel/report"
+            reports.append(json.loads(request.content))
+            if len(reports) == 2:
                 raise httpx.ReadTimeout("receipt response lost")
             return httpx.Response(200, json={})
 
@@ -71,7 +73,11 @@ def test_native_reports_share_transport_and_do_not_replay_after_uncertain_post(t
         with pytest.raises(httpx.ReadTimeout):
             await adapter.publish_native_device_event(RESULT_EVENT, {"request_id": "a"*32, "outcome": "accepted"})
         await adapter.publish_native_device_event(RESULT_EVENT, {"request_id": "a"*32, "outcome": "confirmed"})
-        assert paths == [f"/api/events/{kind}" for kind in (STATE_EVENT, RESULT_EVENT, RESULT_EVENT)]
+        assert reports == [
+            {"kind": STATE_EVENT, "report": {}},
+            {"kind": RESULT_EVENT, "report": {"request_id": "a"*32, "outcome": "accepted"}},
+            {"kind": RESULT_EVENT, "report": {"request_id": "a"*32, "outcome": "confirmed"}},
+        ]
         assert adapter._native_report_client is client
         with pytest.raises(ValueError):
             await adapter.publish_native_device_event("other", {})

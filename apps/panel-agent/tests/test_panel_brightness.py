@@ -287,7 +287,7 @@ def test_existing_socket_subscribes_once_and_requires_ack_then_resubscribes(tmp_
         assert events == [command()]
         assert socket.sent == [
             {"type": "subscribe_events", "id": 1, "event_type": "state_changed"},
-            {"type": "subscribe_events", "id": 4, "event_type": COMMAND_EVENT},
+            {"type": "artem_panel/subscribe", "id": 4, "event_type": COMMAND_EVENT},
         ]
         await subject._mark_websocket_disconnected()
         await subject._handle_websocket_event(payload)
@@ -335,7 +335,7 @@ def test_state_publish_is_fixed_and_rejects_extra_network_fields(tmp_path):
         report = {"target": TARGET, "available": True, "value": 10, "writable": True,
                   "observed_at": NOW.isoformat(), "request_id": "brightness-state-01", "outcome": "confirmed"}
         await subject.publish_panel_brightness_state(report)
-        assert requests == [(f"http://ha.test/api/events/{STATE_EVENT}", report)]
+        assert requests == [("http://ha.test/api/services/artem_panel/report", {"kind": STATE_EVENT, "report": report})]
         for invalid in [dict(report, url="http://evil.test"), dict(report, value=True),
                         dict(report, value=101), dict(report, target="other"),
                         dict(report, outcome="secret detail"), dict(report, available=False)]:
