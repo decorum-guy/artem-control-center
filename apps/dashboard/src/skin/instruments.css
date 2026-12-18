@@ -87,12 +87,12 @@
 .skin-v3 .cc-coffee-position {
   --model-width: min(61cqw, 44cqh, 155px);
   --travel-x: max(0px, calc(50cqw - var(--model-width) * var(--cc-coffee-image-scale) * .55 - 3px));
-  --travel-y: max(0px, calc(50cqh - var(--model-width) * var(--cc-coffee-image-scale) * .75 - 3px));
+  --travel-y: max(0px, calc(50cqh - var(--model-width) * var(--cc-coffee-image-scale) * .55 - 3px));
   position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
   transform: translate(clamp(calc(-1 * var(--travel-x)), var(--cc-coffee-x), var(--travel-x)),
     clamp(calc(-1 * var(--travel-y)), var(--cc-coffee-y), var(--travel-y)));
 }
-.skin-v3 .cc-coffee-zoom { width: var(--model-width); aspect-ratio: 2/3; transform: scale(var(--cc-coffee-image-scale)); }
+.skin-v3 .cc-coffee-zoom { width: var(--model-width); aspect-ratio: 1; transform: scale(var(--cc-coffee-image-scale)); }
 .skin-v3 .cc-coffee-motion { position: relative; display: grid; place-items: center; width: 100%; height: 100%; transform: scale(.94); }
 .skin-v3 .cc-coffee-motion[data-phase="turning_on"] { transform: scale(.97); }
 .skin-v3 .cc-coffee-motion[data-phase="warming"] { transform: scale(1); }
@@ -117,7 +117,7 @@
 html[data-skin="v3"] .coffee-asset[data-image-visible="true"] .cc-coffee-motion > .coffee-asset__image {
   width: 100%; height: 100%; max-width: none; max-height: none; object-position: center;
   position: relative; grid-area: 1 / 1;
-  transform: translate(.5%, 3.1%); transition: none;
+  transform: translate(2.5%, 2%); transition: none;
 }
 @media (prefers-reduced-motion: no-preference) {
   html[data-skin="v3"][data-motion="full"]:not([data-page-hidden]) .cc-coffee-motion {
