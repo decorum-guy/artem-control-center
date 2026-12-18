@@ -792,6 +792,10 @@
   display: none;
 }
 
+.coffee-panel--overview .coffee-asset__motion .coffee-asset__image {
+  /* Keep the portrait motion frame stable when the square artwork changes phase. */
+  aspect-ratio: 2 / 3;
+}
 .coffee-panel--overview .coffee-asset__image {
   align-self: center;
   width: auto;
