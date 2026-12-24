@@ -93,7 +93,7 @@ def test_tv_observation_preserves_zero_false_and_unknown():
         "apps": [{"id": "youtube"}],
     }
     assert tv_state(status) == {
-        "tv_online": True, "screen": "off", "volume_percent": 0, "muted": False, "volume_steps_supported": False,
+        "tv_online": True, "tv_awake": False, "screen": "off", "volume_percent": 0, "muted": False, "volume_steps_supported": False,
         "playback_supported": False, "media_paused": None, "target_receipts_supported": False,
         "youtube_available": True, "vpn_available": True, "vpn_connected": False,
     }
@@ -370,6 +370,74 @@ def gateway_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_ha_access_after_wake_does_not_invent_a_screen_state(gateway_module, caplog):
+    async def check():
+        h = Harness()
+        requests = []
+        gateway = gateway_module.NativeGateway(requests.append)
+        h.tv.status.update(wakefulness="Awake", screen="unknown", volume=10, minVolume=0, maxVolume=20)
+        h.bridge.clock = lambda: datetime.now(timezone.utc)
+        for _ in range(2):
+            await h.bridge._publish_state()
+        assert caplog.text.count("Native Alice HA report accepted") == 1
+        assert "volume=10" not in caplog.text
+        report = h.states[-1]
+        assert report["tv_awake"] and report["screen"] is None
+        gateway.state(report)
+        assert gateway.available("screen-on") and gateway.available("screen-off")
+        assert gateway.available("volume-percent") and gateway.snapshot["screen"] is None
+        assert not gateway.available("media-pause")
+        assert not gateway.available("unrecognized-action")
+        gateway.expire()
+        assert not gateway.available("screen-on")
+        assert requests == [] and h.tv.calls == []
+        gateway.close()
+        await h.bridge.close()
+
+    with caplog.at_level("INFO"):
+        asyncio.run(check())
+
+
+@pytest.mark.parametrize(("status", "writable", "allowed"), [
+    ({"availability": "connecting"}, True, False),
+    ({"availability": "offline"}, True, False),
+    ({"controls": {}}, True, False),
+    ({"screen": "sleeping"}, True, False),
+    ({"wakefulness": "Asleep"}, True, False),
+    ({"wakefulness": "Asleep", "screen": "on"}, True, False),
+    ({"wakefulness": None}, True, False),
+    ({"screen": None}, True, False),
+    ({}, False, False),
+    ({"screen": "off", "wakefulness": None}, True, True),
+    ({"screen": "on"}, True, True),
+    ({}, True, True),
+])
+def test_ha_screen_requires_verified_wake_or_known_backlight(gateway_module, status, writable, allowed):
+    async def check():
+        gateway = gateway_module.NativeGateway(lambda _: pytest.fail("unexpected action"))
+        raw = dict(availability="online", controls={"nativeHome": True}, screen="unknown", wakefulness="Awake")
+        gateway.state({**tv_state({**raw, **status}), "tv_writable": writable,
+                       "observed_at": datetime.now(timezone.utc).isoformat()})
+        assert gateway.available("screen-on") is allowed
+        assert gateway.available("screen-off") is allowed
+        gateway.close()
+    asyncio.run(check())
+
+
+def test_ha_ignores_old_or_malformed_wake(gateway_module):
+    async def check():
+        gateway = gateway_module.NativeGateway(lambda _: pytest.fail("unexpected action"))
+        base = dict(tv_online=True, tv_writable=True, screen=None)
+        stale = datetime.now(timezone.utc) - timedelta(seconds=gateway_module.FRESH_SECONDS + 1)
+        gateway.state({**base, "tv_awake": True, "observed_at": stale.isoformat()})
+        assert not gateway.available("screen-on")
+        for extra in ({}, {"tv_awake": "true"}, {"tv_awake": True, "screen": "sleeping"}):
+            gateway.state({**base, **extra, "observed_at": datetime.now(timezone.utc).isoformat()})
+            assert not gateway.available("screen-on")
+        gateway.close()
+    asyncio.run(check())
 
 
 def test_ha_gateway_timeout_ignores_late_result_and_requires_correlated_confirmation(gateway_module):
