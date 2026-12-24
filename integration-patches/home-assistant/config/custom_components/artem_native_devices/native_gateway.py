@@ -63,6 +63,7 @@ class NativeGateway:
             "observed_at": observed,
             "tv_online": data.get("tv_online") is True,
             "tv_writable": data.get("tv_writable") is True,
+            "tv_awake": data.get("tv_awake") is True and data.get("screen") in (None, "on", "off"),
             "screen": data["screen"] if data.get("screen") in ("on", "off") else None,
             "volume_percent": volume if type(volume) in (int, float) and 0 <= volume <= 100 else None,
             "volume_steps_supported": data.get("volume_steps_supported") is True,
@@ -150,7 +151,11 @@ class NativeGateway:
             return state.get("playback_supported") is True
         if action in ("volume-percent", "volume-steps"):
             return state.get("volume_percent") is not None
-        return state.get("screen") in ("on", "off")
+        # Absolute commands can be verified by their own readback. Keep the
+        # entity state unknown until the driver supplies an actual on/off value.
+        if action in ("screen-on", "screen-off"):
+            return state.get("screen") in ("on", "off") or state.get("tv_awake") is True
+        return False
 
     async def execute(self, action, **params):
         if action == "volume-percent" and params.get("relative") is True:

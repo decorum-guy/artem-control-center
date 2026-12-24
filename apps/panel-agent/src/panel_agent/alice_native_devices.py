@@ -64,6 +64,10 @@ def tv_state(status: dict[str, Any]) -> dict[str, Any]:
     controls = status.get("controls")
     online = status.get("availability") == "online" and isinstance(controls, dict) and controls.get("nativeHome") is True
     screen, volume = status.get("screen"), status.get("volume")
+    # A transport can survive sleep. Conversely a confirmed wake may precede
+    # physical backlight readback. Neither case supplies a screen on/off value.
+    wake = status.get("wakefulness")
+    online = online and screen != "sleeping" and wake != "Asleep"
     minimum, maximum = status.get("minVolume"), status.get("maxVolume")
     has_volume = (online and all(type(value) is int for value in (volume, minimum, maximum))
                   and 0 <= minimum < maximum <= 1000 and minimum <= volume <= maximum)
@@ -74,6 +78,7 @@ def tv_state(status: dict[str, Any]) -> dict[str, Any]:
     )
     return {
         "tv_online": online,
+        "tv_awake": online and wake == "Awake" and screen in ("on", "off", "unknown"),
         "screen": screen if online and screen in ("on", "off") else None,
         "playback_supported": has_playback,
         "target_receipts_supported": online and controls.get("nativeTargetReceipts") is True,
@@ -100,6 +105,7 @@ class AliceNativeDevices:
         self._jobs: dict[str, asyncio.Task] = {}
         self._finished_reports: set[asyncio.Task] = set()
         self._seen: OrderedDict[str, None] = OrderedDict()
+        self._reported_tv: tuple | None = None
         self._closed = False
 
     def start(self) -> None:
@@ -288,7 +294,17 @@ class AliceNativeDevices:
         try:
             await self.publish(kind, payload)
         except Exception:
+            if kind == STATE_EVENT:
+                self._reported_tv = None
             LOGGER.warning("Native Alice device report unavailable")
+            return
+        if kind == STATE_EVENT:
+            observation = (payload["tv_online"], payload["tv_awake"], payload["tv_writable"],
+                           payload["screen"] is not None, payload["volume_percent"] is not None)
+            if observation != self._reported_tv:
+                self._reported_tv = observation
+                LOGGER.info("Native Alice HA report accepted online=%s awake=%s writable=%s screen_known=%s volume_known=%s",
+                            *observation)
 
     async def _publish_state(self) -> None:
         if not self.subscribed():
