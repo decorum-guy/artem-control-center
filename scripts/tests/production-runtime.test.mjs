@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   parseEnvText,
+  publishRuntimeHeartbeat,
   RestartBudget,
   shouldCreateManualStop,
   buildAgentEnvironment,
@@ -18,8 +19,30 @@ import {
 } from "../production-runtime.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+
+test("a sharing violation on the heartbeat preserves the agent state until the next tick", () => {
+  const root = mkdtempSync(join(tmpdir(), "panel-heartbeat-"));
+  const path = join(root, "runtime-state.json");
+  const tmp = `${path}.${process.pid}.tmp`;
+  const fail = code => () => { throw Object.assign(new Error("fixture"), { code }); };
+  try {
+    assert.equal(publishRuntimeHeartbeat(path, { tick: 1 }), true);
+    for (const code of ["EPERM", "EACCES", "EBUSY", "EEXIST"]) {
+      assert.equal(publishRuntimeHeartbeat(path, { tick: 2 }, fail(code)), false);
+      assert.deepEqual(JSON.parse(readFileSync(path)), { tick: 1 });
+      assert.equal(existsSync(tmp), false);
+    }
+    assert.throws(() => publishRuntimeHeartbeat(path, { tick: 3 }, fail("EIO")), { code: "EIO" });
+    assert.equal(publishRuntimeHeartbeat(path, { tick: 4 }), true);
+    assert.deepEqual(JSON.parse(readFileSync(path)), { tick: 4 });
+  } finally {
+    rmSync(tmp, { force: true });
+    rmSync(path, { force: true });
+    rmdirSync(root);
+  }
+});
 
 test("parseEnvText accepts comments, export and quoted values", () => {
   assert.deepEqual(

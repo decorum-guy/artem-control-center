@@ -140,6 +140,22 @@ export function shouldCreateManualStop(command) {
   return command?.action === "shutdown" && command.manual !== false;
 }
 
+// A diagnostic reader on Windows can briefly deny FILE_SHARE_DELETE. The
+// previous heartbeat stays valid until the next health tick. Never unlink
+// the last good state, shut down the agent, or defer a command on this path.
+export function publishRuntimeHeartbeat(path, payload, replace = renameSync) {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    replace(temporary, path);
+    return true;
+  } catch (error) {
+    try { rmSync(temporary, { force: true }); } catch { /* Reused on next tick. */ }
+    if (["EPERM", "EACCES", "EBUSY", "EEXIST"].includes(error?.code)) return false;
+    throw error;
+  }
+}
+
 function atomicWriteJson(path, payload) {
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -1076,7 +1092,7 @@ export async function runProductionRuntime() {
   }
 
   function writeState(status, extra = {}) {
-    atomicWriteJson(statePath, {
+    const state = {
       schemaVersion: 1,
       status,
       supervisorPid: status === "stopped" ? null : process.pid,
@@ -1087,7 +1103,14 @@ export async function runProductionRuntime() {
       observedAt: new Date().toISOString(),
       restartCountInWindow: restartBudget.count(),
       ...extra
-    });
+    };
+    if (status === "running") {
+      if (!publishRuntimeHeartbeat(statePath, state)) {
+        log("WARN", "Runtime heartbeat file busy; retaining previous observation until next health check");
+      }
+      return;
+    }
+    atomicWriteJson(statePath, state);
   }
 
   function spawnAgent() {
