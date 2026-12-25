@@ -11,9 +11,11 @@ import logging
 import re
 from collections import OrderedDict
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Any, Awaitable, Callable
 
 from .access_policy import AccessPolicyStore, parse_datetime
+from .ha_command_clock import fresh
 from .system_controls import SystemControlsError, WindowsSystemControls
 
 LOGGER = logging.getLogger(__name__)
@@ -21,7 +23,7 @@ CAPABILITY = "settings.system.brightness"
 COMMAND_EVENT = "artem_panel_brightness_command"
 STATE_EVENT = "artem_panel_brightness_state"
 TARGET = "samsung_panel"
-MAX_EVENT_AGE_SECONDS = 12
+MAX_EVENT_AGE_SECONDS = 4
 REPORT_INTERVAL_SECONDS = 30
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,80}\Z")
 
@@ -44,7 +46,7 @@ def parse_brightness_event(event: dict[str, Any], now: datetime) -> tuple[str, i
     if not isinstance(context_id, str) or not 0 < len(context_id) <= 80:
         return None
     fired = parse_datetime(event.get("time_fired"))
-    if fired is None or not -2 <= (now - fired).total_seconds() <= MAX_EVENT_AGE_SECONDS:
+    if fired is None or not -2 <= (now - fired).total_seconds() < MAX_EVENT_AGE_SECONDS:
         return None
     return request_id, percent, fired
 
@@ -92,6 +94,7 @@ class PanelBrightnessBridge:
             return
         parsed = parse_brightness_event(event, self.clock())
         if parsed is None:
+            LOGGER.info("Panel brightness event rejected at validation")
             return
         request_id, percent, fired = parsed
         if request_id in self._seen:
@@ -112,7 +115,8 @@ class PanelBrightnessBridge:
         # when the event was received. Touch lock is deliberately not involved.
         if not self._allowed():
             return "blocked", unavailable
-        if (self.clock() - fired).total_seconds() > MAX_EVENT_AGE_SECONDS:
+        # Leave time for WMI readback and the correlated reply within HA's 4s.
+        if not fresh(self.clock, fired, 2):
             return "expired", unavailable
         try:
             state = self.controls.set_value("brightness", percent)
@@ -128,18 +132,27 @@ class PanelBrightnessBridge:
         return ("confirmed" if confirmed else "unconfirmed"), state
 
     async def _run(self, request_id: str, percent: int, fired: datetime) -> None:
+        started = monotonic()
+        age_ms = round((self.clock() - fired).total_seconds() * 1000)
         async with self._operation_lock:
+            acquired = monotonic()
             try:
                 outcome, state = await asyncio.to_thread(self._execute, percent, fired)
             except Exception:
                 LOGGER.warning("Panel brightness command failed")
                 outcome, state = "unconfirmed", {"available": False, "value": None}
             self._last_request, self._last_outcome = request_id, outcome
+            LOGGER.info("Panel brightness voice route %s age_ms=%d queue_ms=%d execution_ms=%d", outcome,
+                        age_ms, round((acquired - started) * 1000), round((monotonic() - acquired) * 1000))
             try:
                 self.access().audit_capability(CAPABILITY, result=f"voice:{outcome}")
             except Exception:
                 LOGGER.warning("Panel brightness audit unavailable")
-            await self._publish(state)
+            try:
+                await self._publish(state)
+            finally:
+                # A later periodic observation cannot acknowledge a lost POST.
+                self._last_request, self._last_outcome = None, "observed"
 
     async def _publish(self, state: dict[str, Any]) -> None:
         value = state.get("value")

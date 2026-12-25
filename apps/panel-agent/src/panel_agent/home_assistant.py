@@ -15,6 +15,7 @@ import websockets
 
 from .alice_native_devices import COMMAND_EVENT as NATIVE_COMMAND, RESULT_EVENT as NATIVE_RESULT, STATE_EVENT as NATIVE_STATE
 from .contracts import ActionDescriptor, ServicePresentation, ServiceSnapshot
+from .ha_command_clock import HACommandClock
 from .panel_brightness import (
     COMMAND_EVENT as PANEL_BRIGHTNESS_COMMAND_EVENT,
     STATE_EVENT as PANEL_BRIGHTNESS_STATE_EVENT,
@@ -105,6 +106,8 @@ class HomeAssistantAdapter:
         self._yandex_intent_status = "disabled"
         self._last_yandex_intent_failure_at: Optional[datetime] = None
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self.command_clock = HACommandClock(self._clock)
+        self._command_activity: dict[str, dict] = {}
         self._load_cache()
 
     @property
@@ -138,6 +141,9 @@ class HomeAssistantAdapter:
     async def publish_native_device_event(self, kind: str, report: dict[str, Any]) -> None:
         if kind not in (NATIVE_RESULT, NATIVE_STATE):
             raise ValueError("Unexpected native device event")
+        await self._report(kind, report)
+
+    async def _report(self, kind: str, report: dict[str, Any]) -> None:
         # The regular state report keeps this private connection warm for the
         # next acceptance receipt. Creating the SSL context blocks the event loop.
         if self._native_report_client is None:
@@ -147,8 +153,15 @@ class HomeAssistantAdapter:
                 timeout=3, follow_redirects=False, trust_env=False, transport=self._transport,
                 limits=httpx.Limits(max_connections=4, max_keepalive_connections=2, keepalive_expiry=40),
             )
+        started = self.command_clock.tick()
         response = await self._native_report_client.post("/api/services/artem_panel/report", json={"kind": kind, "report": report})
         response.raise_for_status()
+        self.command_clock.observe(response.headers, started)
+        route = "brightness" if kind == PANEL_BRIGHTNESS_STATE_EVENT else "native"
+        receipt = kind == NATIVE_RESULT or (route == "brightness" and report.get("request_id") is not None)
+        self._command_activity[route + ("Result" if receipt else "Report")] = {
+            "at": _iso(self.command_clock()), "durationMs": round((self.command_clock.tick() - started) * 1000),
+        }
 
     def set_panel_brightness_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
         self._panel_brightness_handler = handler
@@ -172,16 +185,7 @@ class HomeAssistantAdapter:
                 or not isinstance(report.get("observed_at"), str)
                 or len(report["observed_at"]) > 40):
             raise ValueError("Invalid panel brightness state")
-        async with httpx.AsyncClient(
-            base_url=self._settings.ha_url,
-            headers={"Authorization": f"Bearer {self._settings.ha_token}"},
-            timeout=4,
-            follow_redirects=False,
-            trust_env=False,
-            transport=self._transport,
-        ) as client:
-            response = await client.post("/api/services/artem_panel/report", json={"kind": PANEL_BRIGHTNESS_STATE_EVENT, "report": report})
-            response.raise_for_status()
+        await self._report(PANEL_BRIGHTNESS_STATE_EVENT, report)
 
     async def respond_to_yandex_intent(self, text: str) -> None:
         """Send one fixed yandex_dialogs response event to Home Assistant."""
@@ -250,11 +254,13 @@ class HomeAssistantAdapter:
             timeout=10,
             transport=self._transport,
         ) as client:
+            sent_at = self.command_clock.tick()
             response = await client.get("/api/states")
             response.raise_for_status()
             payload = response.json()
         if not isinstance(payload, list):
             raise ValueError("Home Assistant states response must be a list")
+        self.command_clock.observe(response.headers, sent_at)
         self._replace_states(payload)
         self._last_successful_rest_at = self._clock()
         self._snapshot_confirmed_for_transport = True
@@ -594,6 +600,9 @@ class HomeAssistantAdapter:
                         "yandexIntentSubscribed": self._yandex_intent_subscribed,
                         "yandexIntentStatus": self._yandex_intent_status,
                         "panelBrightnessSubscribed": self.panel_brightness_subscribed,
+                        "nativeDevicesSubscribed": self.native_devices_subscribed,
+                        "commandClock": self.command_clock.diagnostics(),
+                        "commandActivity": dict(self._command_activity),
                         "lastSuccessfulRestAt": _iso(self._last_successful_rest_at),
                         "lastTransportConnectedAt": _iso(
                             self._last_transport_connected_at
@@ -1003,6 +1012,7 @@ class HomeAssistantAdapter:
                 and message.get("id") == _PANEL_BRIGHTNESS_SUBSCRIPTION_ID
                 and self.panel_brightness_subscribed and self._panel_brightness_handler):
             try:
+                self._command_activity["brightnessEvent"] = {"at": _iso(self.command_clock())}
                 self._panel_brightness_handler(event)
             except Exception:
                 LOGGER.warning("Panel brightness HA event handler failed")
@@ -1010,7 +1020,11 @@ class HomeAssistantAdapter:
         if (event_type == NATIVE_COMMAND and message.get("type") == "event"
                 and message.get("id") == _NATIVE_DEVICES_SUBSCRIPTION_ID
                 and self.native_devices_subscribed and self._native_devices_handler):
-            self._native_devices_handler(event)
+            self._command_activity["nativeEvent"] = {"at": _iso(self.command_clock())}
+            try:
+                self._native_devices_handler(event)
+            except Exception:
+                LOGGER.warning("Native Alice device HA event handler failed")
 
     async def _dispatch_yandex_intent(self, data: dict[str, Any]) -> None:
         handler = self._yandex_intent_handler

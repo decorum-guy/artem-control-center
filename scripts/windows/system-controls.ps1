@@ -201,11 +201,18 @@ function Set-BrightnessValue([int]$Target) {
         if ($null -eq $method) {
             return New-State $false $null "unsupported"
         }
-        Invoke-CimMethod -InputObject $method -MethodName "WmiSetBrightness" -Arguments @{
+        $result = Invoke-CimMethod -InputObject $method -MethodName "WmiSetBrightness" -Arguments @{
             Timeout = [uint32]0
             Brightness = [byte]$Target
-        } | Out-Null
-        return Get-BrightnessState
+        }
+        if ($result.ReturnValue -ne 0) { return New-State $false $null "unavailable" }
+        # Drivers can expose the previous level briefly. Only repeat the read.
+        for ($i = 0; $i -lt 4; $i++) {
+            $state = Get-BrightnessState
+            if ($state.available -and $state.value -eq $Target) { break }
+            if ($i -lt 3) { Start-Sleep -Milliseconds 60 }
+        }
+        return $state
     }
     catch {
         return New-State $false $null "unavailable"
@@ -217,7 +224,9 @@ if ($Action -eq "set-volume") {
     $brightness = Get-BrightnessState
 }
 elseif ($Action -eq "set-brightness") {
-    $volume = Get-VolumeState
+    # set_value consumes only the target field. Do not initialize CoreAudio
+    # and compile an unrelated interop assembly on the voice command path.
+    $volume = $null
     $brightness = Set-BrightnessValue $Value
 }
 else {

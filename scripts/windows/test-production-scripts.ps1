@@ -582,6 +582,46 @@ try {
         UpdateState = Join-Path $stateRegressionRoot "update-state.json"
         UpdateTransactionState = Join-Path $stateRegressionRoot "update-transaction.json"
     }
+    foreach ($component in @("runtime", "connectivity")) {
+        $held = Enter-ArtemStartupGuard -Paths $stateRegressionPaths -Component $component
+        if ($null -eq $held) { throw "First boot owner could not acquire $component" }
+        try {
+            $duplicate = Enter-ArtemStartupGuard -Paths $stateRegressionPaths -Component $component
+            if ($null -ne $duplicate) {
+                $duplicate.Dispose()
+                throw "Concurrent logon could start a second $component"
+            }
+        }
+        finally { $held.Dispose() }
+        $next = Enter-ArtemStartupGuard -Paths $stateRegressionPaths -Component $component
+        if ($null -eq $next) { throw "Stale file blocked $component recovery" }
+        $next.Dispose()
+    }
+    & {
+        # Isolated CIM stubs. The first read still reflects the old level.
+        $calls = @{ reads = 0; writes = 0; result = 0 }
+        function Get-CimInstance {
+            param($Namespace, $ClassName)
+            if ($ClassName -eq "WmiMonitorBrightnessMethods") { return [pscustomobject]@{ Active = $true } }
+            if ($ClassName -ne "WmiMonitorBrightness") { throw "Unexpected CIM class" }
+            $calls.reads++
+            return [pscustomobject]@{ Active = $true; CurrentBrightness = if ($calls.reads -eq 1) { 80 } else { 10 } }
+        }
+        function Invoke-CimMethod {
+            param($InputObject, $MethodName, $Arguments)
+            if ($MethodName -ne "WmiSetBrightness" -or $Arguments.Brightness -ne 10) { throw "Unexpected write" }
+            $calls.writes++
+            return [pscustomobject]@{ ReturnValue = $calls.result }
+        }
+        $helper = Join-Path $PSScriptRoot "system-controls.ps1"
+        $result = & $helper -Action set-brightness -Value 10 | ConvertFrom-Json
+        if ($calls.writes -ne 1 -or $calls.reads -ne 2 -or $result.brightness.value -ne 10) {
+            throw "Brightness must be confirmed by readback after a single write"
+        }
+        $calls.result = 1
+        $result = & $helper -Action set-brightness -Value 10 | ConvertFrom-Json
+        if ($calls.writes -ne 2 -or $result.brightness.available) { throw "WMI error treated as success" }
+    }
     $currentHead = "a" * 40
     $targetHead = "b" * 40
     $requestId = "0" * 24

@@ -32,7 +32,21 @@ if (-not $AutoStart) {
 if (Test-Path -LiteralPath $paths.StopMarker) {
     exit 0
 }
+# Held by the supervisor for the whole retry loop, even when SSH is down.
+$connectivityGuard = Enter-ArtemStartupGuard -Paths $paths.Runtime -Component connectivity
+if ($null -eq $connectivityGuard) { exit 0 }
 if (Test-ArtemConnectivitySupervisor -Paths $paths) {
+    exit 0
+}
+# During the first rollout the other task may still run the pre-lock script.
+# Its command line may be hidden, so use task state and both loopback probes.
+$peerName = if ((Get-Process -Id $PID).SessionId -eq 0) {
+    $paths.TaskName
+} else {
+    "Artem Control Center Boot Connectivity"
+}
+$peer = Get-ScheduledTask -TaskName $peerName -ErrorAction SilentlyContinue
+if ($peer -and $peer.State -eq "Running" -and (Test-ArtemConnectivityReady -Paths $paths)) {
     exit 0
 }
 

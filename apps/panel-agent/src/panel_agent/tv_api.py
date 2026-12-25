@@ -86,6 +86,9 @@ class TVExecutorClient:
         path = "command" if command else "status"
         data = command.model_dump_json(exclude_none=True).encode() if command else None
         receipt_command = isinstance(command, NativeTVCommand) and command.request_id is not None
+        if isinstance(command, NativeTVCommand) and command.action in {"screen-on", "screen-off"}:
+            # A lost reply is inconclusive. Never repeat the physical POST.
+            return self._request(path, data, unavailable, 2.5)
         return self._request(path, data, unavailable, 1.1 if receipt_command else (38 if command else 3))
 
     def receipt(self, request_id: str) -> tuple[int, dict]:
