@@ -11,6 +11,23 @@ from panel_agent.tv_api import TVCommand, build_tv_router
 from panel_agent.tv_ingress import Sessions, build_handler
 
 
+def test_voice_screen_post_timeout_is_bounded_and_never_retried(tmp_path):
+    from panel_agent.tv_api import NativeTVCommand, TVExecutorClient
+    fixture = tmp_path / "fixture"
+    fixture.write_text("fixture")
+    client = TVExecutorClient(fixture)
+    attempts = []
+
+    def stall(req, *, timeout):
+        attempts.append((req.get_method(), timeout))
+        raise TimeoutError
+
+    client.opener.open = stall
+    for action in ("screen-on", "screen-off"):
+        assert client.invoke(NativeTVCommand(action=action)) == (503, {"outcome": "unconfirmed"})
+    assert attempts == [("POST", 2.5)] * 2
+
+
 def test_panel_api_rejects_cross_origin_and_unregistered_actions():
     app = FastAPI()
     app.include_router(build_tv_router(lambda: True))

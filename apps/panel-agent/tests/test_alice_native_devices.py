@@ -4,6 +4,7 @@ import asyncio
 import json
 import importlib.util
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ import pytest
 import yaml
 
 from panel_agent.home_assistant import HomeAssistantAdapter
+from panel_agent.ha_command_clock import HACommandClock
 from panel_agent.settings import IntegrationSettings
 from panel_agent.alice_native_devices import (
     COMMAND_EVENT, RESULT_EVENT, STATE_EVENT, AliceNativeDevices, parse_command, tv_state,
@@ -170,6 +172,55 @@ class Harness:
             self.states.append(payload)
         else:
             self.reports.append((kind, payload["outcome"]))
+
+
+@pytest.mark.parametrize("offset", [2.109, 3.8, -5.0])
+def test_screen_observation_and_dedup_across_wall_clock_step(offset):
+    async def check():
+        h = Harness()
+        local = [NOW - timedelta(seconds=offset)]
+        tick = [10.0]
+        clock = HACommandClock(lambda: local[0], lambda: tick[0])
+        h.bridge.clock = clock
+        assert parse_command(event("screen-off"), local[0]) is None
+        clock.observe({"Date": format_datetime(NOW, usegmt=True)}, 9.93)
+        for key, screen in [("a", "off"), ("b", "on")]:
+            h.tv.response = (200, {"outcome": "confirmed", "screen": screen})
+            h.tv.status["screen"] = screen
+            e = event("screen-" + screen, key)
+            h.bridge.handle(e)
+            await h.bridge._jobs["tv"]
+            local[0] = NOW
+            h.bridge.handle(e)
+            assert h.states[-1]["screen"] == screen
+        h.bridge.handle(event("screen-off", "c"))
+        tick[0] += 4
+        await h.bridge._jobs["tv"]
+        assert [c["action"] for c in h.tv.calls] == ["screen-off", "screen-on"]
+        assert [r[1] for r in h.reports] == ["confirmed", "confirmed", "unconfirmed"]
+        await h.bridge.close()
+    asyncio.run(check())
+
+
+def test_uncertainty_never_widens_time_limits_or_trusts_bad_or_cached_responses():
+    tick = [10.0]
+    wall = NOW - timedelta(seconds=2.109)
+    clock = HACommandClock(lambda: wall, lambda: tick[0])
+    good = {"Date": format_datetime(NOW, usegmt=True)}
+    for headers in [{}, {"Date": "invalid"}, {**good, "Age": "1"},
+                    {"Date": format_datetime(NOW + timedelta(minutes=5), usegmt=True)}]:
+        clock.observe(headers, 9.91)
+    clock.observe(good, 8)
+    assert clock() == wall
+    clock.observe(good, 9.91)
+    assert clock.fresh(NOW, 4)
+    assert not clock.fresh(NOW - timedelta(seconds=3.1), 4)
+    assert not clock.fresh(NOW + timedelta(seconds=2.1), 4)
+    before = clock()
+    clock.observe({"Date": format_datetime(NOW - timedelta(seconds=6), usegmt=True)}, 9.96)
+    assert clock() == before
+    tick[0] += 120
+    assert clock() == wall and clock.diagnostics()["source"] == "local"
 
 
 @pytest.mark.parametrize(("action", "code", "payload", "outcome"), [

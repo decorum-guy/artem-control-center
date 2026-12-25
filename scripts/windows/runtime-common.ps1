@@ -1,5 +1,34 @@
 $ErrorActionPreference = "Stop"
 
+# Boot S4U and interactive logon share the profile but can be unable to see
+# each other's CIM command lines. File handles are released even on a crash.
+function Enter-ArtemStartupGuard {
+    param(
+        [Parameter(Mandatory)]$Paths,
+        [Parameter(Mandatory)][ValidateSet("runtime", "connectivity")][string]$Component
+    )
+    $file = Join-Path $Paths.RuntimeRoot "$Component.start.lock"
+    try {
+        return [IO.File]::Open($file, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    }
+    catch [IO.IOException] {
+        if (($_.Exception.HResult -band 65535) -eq 32) { return $null }
+        throw
+    }
+}
+
+function Test-ArtemBootRuntime {
+    param([Parameter(Mandatory)]$Paths)
+    # Only for a graceful request via the profile's own command file. Never
+    # use these weaker cross-session observations as permission to kill a PID.
+    $state = Get-ArtemRuntimeState -Paths $Paths
+    if (!$state -or !$state.supervisorPid) { return $false }
+    $boot = Get-ScheduledTask -TaskName "Artem Control Center Boot Runtime" -ErrorAction SilentlyContinue
+    if (!$boot -or $boot.State -ne "Running") { return $false }
+    $node = Get-Process -Id ([int]$state.supervisorPid) -ErrorAction SilentlyContinue
+    return ($null -ne $node -and $node.ProcessName -eq "node" -and $node.SessionId -eq 0)
+}
+
 function Update-ArtemProcessPath {
     $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -1353,10 +1382,20 @@ function Stop-ArtemRuntime {
     )
     $state = Get-ArtemRuntimeState -Paths $Paths
     $running = Test-ArtemRuntimeProcess -Paths $Paths
+    $bootOnly = -not $running -and (Test-ArtemBootRuntime -Paths $Paths)
 
     if ($Manual) { Write-ArtemManualStopMarker -Paths $Paths }
     Stop-ArtemKiosk -Paths $Paths
 
+    if ($bootOnly) {
+        Write-ArtemRuntimeCommand -Paths $Paths -Action "shutdown" -Manual $Manual
+        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        do {
+            if (-not (Test-ArtemBootRuntime -Paths $Paths) -and (Test-ArtemPanelPortReleased)) { return }
+            Start-Sleep -Milliseconds 300
+        } while ((Get-Date) -lt $deadline)
+        throw "Boot runtime did not release the panel port"
+    }
     if (-not $running) {
         Remove-Item -LiteralPath $Paths.Command -Force -ErrorAction SilentlyContinue
         return

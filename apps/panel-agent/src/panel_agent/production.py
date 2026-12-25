@@ -77,6 +77,7 @@ if panel_main.MODE == "production" and SETTINGS.alice_native_devices_enabled and
         and panel_main._write_allowed(SETTINGS.alice_native_devices_enabled),
         subscribed=lambda: runtime.home_assistant.native_devices_subscribed,
         publish=runtime.home_assistant.publish_native_device_event,
+        clock=runtime.home_assistant.command_clock,
     )
     runtime.home_assistant.set_native_devices_handler(panel_main.native_alice_devices.handle)
 if SETTINGS.rog_g703_alice_enabled:

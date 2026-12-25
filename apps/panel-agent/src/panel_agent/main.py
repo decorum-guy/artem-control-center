@@ -387,6 +387,7 @@ if MODE == "production" and SETTINGS.panel_brightness_voice_enabled and runtime.
         write_enabled=lambda: startup_lifecycle.phase == "ready" and _write_allowed(SETTINGS.panel_brightness_voice_enabled),
         ingress_ready=lambda: runtime.home_assistant.panel_brightness_subscribed,
         publish=runtime.home_assistant.publish_panel_brightness_state,
+        clock=runtime.home_assistant.command_clock,
     )
     runtime.home_assistant.set_panel_brightness_handler(panel_brightness.handle)
 backup_source = PanelConfigSource.from_store_paths(

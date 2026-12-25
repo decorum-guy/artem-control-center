@@ -88,7 +88,7 @@ class WindowsSystemControls:
                     argv,
                     capture_output=True,
                     text=True,
-                    timeout=self.timeout_seconds,
+                    timeout=min(2.5, self.timeout_seconds) if action == "set-brightness" else self.timeout_seconds,
                     check=False,
                 )
             except subprocess.TimeoutExpired as exc:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from threading import Event
 
@@ -12,6 +13,7 @@ import yaml
 
 from panel_agent.access_policy import AccessPolicyStore
 from panel_agent.home_assistant import HomeAssistantAdapter
+from panel_agent.ha_command_clock import HACommandClock
 from panel_agent.panel_brightness import (
     COMMAND_EVENT, STATE_EVENT, TARGET, PanelBrightnessBridge, parse_brightness_event,
 )
@@ -95,7 +97,7 @@ def test_rejects_wrong_target_extra_command_or_malformed_envelope(mutation):
     assert parse_brightness_event(event, NOW) is None
 
 
-@pytest.mark.parametrize("age", [13, 500, -3])
+@pytest.mark.parametrize("age", [4, 13, 500, -3])
 def test_rejects_expired_or_future_events(age):
     assert parse_brightness_event(command(age=age), NOW) is None
 
@@ -154,7 +156,7 @@ def test_waiting_command_is_not_dispatched_after_expiration(tmp_path):
         await subject._operation_lock.acquire()
         subject.handle(command())
         await asyncio.sleep(0)
-        now[0] += timedelta(seconds=13)
+        now[0] += timedelta(seconds=4)
         subject._operation_lock.release()
         await subject.task
         assert controls.calls == []
@@ -196,6 +198,41 @@ def test_lost_ack_does_not_repeat_physical_command(tmp_path):
         subject.handle(command())
         await subject.task
         subject.handle(command())
+        assert controls.calls == [("brightness", 10)]
+    asyncio.run(check())
+
+
+def test_observation_never_repeats_a_command_receipt(tmp_path):
+    async def check():
+        subject, controls, reports, _ = bridge(tmp_path)
+        subject.handle(command())
+        await subject.task
+        await subject.refresh()
+        assert [r["outcome"] for r in reports] == ["confirmed", "observed"]
+        assert reports[-1]["request_id"] is None
+        assert controls.calls == [("brightness", 10)]
+    asyncio.run(check())
+
+
+def test_drifted_brightness_uses_ha_time_and_expires_in_queue(tmp_path):
+    async def check():
+        wall = NOW - timedelta(seconds=2.109)
+        tick = [10.0]
+        clock = HACommandClock(lambda: wall, lambda: tick[0])
+        assert parse_brightness_event(command(), wall) is None
+        clock.observe({"Date": format_datetime(NOW, usegmt=True)}, 9.91)
+        subject, controls, reports, _ = bridge(tmp_path, clock=clock)
+        subject.handle(command())
+        await subject.task
+        subject.handle(command())
+        assert reports[0]["outcome"] == "confirmed"
+        await subject._operation_lock.acquire()
+        subject.handle(command(30, "brightness-late"))
+        await asyncio.sleep(0)
+        tick[0] += 3
+        subject._operation_lock.release()
+        await subject.task
+        assert reports[-1]["outcome"] == "expired"
         assert controls.calls == [("brightness", 10)]
     asyncio.run(check())
 
@@ -321,6 +358,44 @@ def test_brightness_denial_does_not_break_core_or_tv_subscription(tmp_path):
         assert not subject.panel_brightness_subscribed
         assert brightness == []
         assert tv == [tv_event]
+    asyncio.run(check())
+
+
+def test_both_private_channels_require_current_ack_after_reconnect(tmp_path):
+    async def check():
+        from panel_agent.alice_native_devices import COMMAND_EVENT as native, STATE_EVENT
+        def respond(_):
+            return httpx.Response(200, headers={"Date": format_datetime(NOW, usegmt=True)}, json=[])
+        subject = adapter(tmp_path, httpx.MockTransport(respond))
+        subject.command_clock.wall = lambda: NOW - timedelta(seconds=2.109)
+        await subject.publish_native_device_event(STATE_EVENT, {})
+        assert subject.command_clock.diagnostics()["source"] == "ha-date"
+        seen = []
+        subject.set_native_devices_handler(seen.append)
+        subject.set_panel_brightness_handler(seen.append)
+        subject.set_yandex_scenario_handler(seen.append)
+        tv = {"event_type": native, "origin": "LOCAL", "context": {"id": "test-context"},
+              "time_fired": NOW.isoformat(), "data": {"action": "screen-off", "request_id": "a" * 32}}
+        events = [{"id": 4, "type": "event", "event": command()}, {"id": 5, "type": "event", "event": tv}]
+        for count in (1, 2):
+            socket = Socket([
+                {"type": "result", "id": 1, "success": True}, *events,
+                {"type": "result", "id": 3, "success": False},
+                {"type": "result", "id": 4, "success": True},
+                {"type": "result", "id": 5, "success": True}, *events,
+            ])
+            await subject._subscribe_socket(socket)
+            assert socket.sent[-2:] == [
+                {"id": 4, "type": "artem_panel/subscribe", "event_type": COMMAND_EVENT},
+                {"id": 5, "type": "artem_panel/subscribe", "event_type": native},
+            ]
+            assert subject.panel_brightness_subscribed and subject.native_devices_subscribed
+            await subject._mark_websocket_disconnected()
+            for event in events:
+                await subject._handle_websocket_event(event)
+            assert not subject.panel_brightness_subscribed and not subject.native_devices_subscribed
+            assert seen == [command(), tv] * count
+        await subject.close()
     asyncio.run(check())
 
 

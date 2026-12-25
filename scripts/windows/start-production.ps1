@@ -87,6 +87,21 @@ if (-not $AutoStart) {
 
 Assert-ArtemProductionPrerequisites -Paths $paths
 
+if ($AutoStart) {
+    $runtimeGuard = Enter-ArtemStartupGuard -Paths $paths -Component runtime
+    if ($null -eq $runtimeGuard -or (
+        -not (Test-ArtemRuntimeProcess -Paths $paths) -and
+        ((Test-ArtemBootRuntime -Paths $paths) -or -not (Test-ArtemPanelPortReleased))
+    )) {
+        if (-not (Wait-ArtemPanelReady -Paths $paths -TimeoutSeconds 60)) {
+            throw "Existing runtime did not become ready; a competing start was prevented"
+        }
+        Start-ArtemConnectivityIfConfigured
+        if (-not $NoKiosk) { Open-ArtemKioskBestEffort -Paths $paths }
+        exit 0
+    }
+}
+
 if (Test-ArtemRuntimeProcess -Paths $paths) {
     if (Wait-ArtemPanelReady -Paths $paths -TimeoutSeconds 20) {
         Start-ArtemConnectivityIfConfigured
@@ -131,8 +146,7 @@ elseif (Test-ArtemCapabilityApplyActive -Paths $paths) {
 # reject the updater's active lock as a competing software update.
 if (-not $AutoStart -and -not $UpdateRequestId) {
     if (Start-ArtemInteractiveRuntimeTask -Paths $paths) {
-        Remove-Item -LiteralPath $paths.State -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $paths.Command -Force -ErrorAction SilentlyContinue
+        # Only the winning launcher may reset the supervisor's files.
         if (-not (Wait-ArtemPanelReady -Paths $paths -TimeoutSeconds 60)) {
             throw "Scheduled production runtime did not become ready within 60 seconds"
         }
