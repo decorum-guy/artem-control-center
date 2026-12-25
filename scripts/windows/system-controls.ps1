@@ -205,7 +205,12 @@ function Set-BrightnessValue([int]$Target) {
             Timeout = [uint32]0
             Brightness = [byte]$Target
         }
-        if ($result.ReturnValue -ne 0) { return New-State $false $null "unavailable" }
+        # Some Windows WMI drivers complete this method with no ReturnValue
+        # property at all. StrictMode must not skip the independent readback.
+        if ($null -ne $result -and $null -ne $result.PSObject.Properties["ReturnValue"] -and
+            $null -ne $result.ReturnValue -and $result.ReturnValue -ne 0) {
+            return New-State $false $null "unavailable"
+        }
         # Drivers can expose the previous level briefly. Only repeat the read.
         for ($i = 0; $i -lt 4; $i++) {
             $state = Get-BrightnessState

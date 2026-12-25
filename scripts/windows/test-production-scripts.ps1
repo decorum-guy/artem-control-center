@@ -611,6 +611,7 @@ try {
             param($InputObject, $MethodName, $Arguments)
             if ($MethodName -ne "WmiSetBrightness" -or $Arguments.Brightness -ne 10) { throw "Unexpected write" }
             $calls.writes++
+            if ($null -eq $calls.result) { return [pscustomobject]@{ PSComputerName = $null } }
             return [pscustomobject]@{ ReturnValue = $calls.result }
         }
         $helper = Join-Path $PSScriptRoot "system-controls.ps1"
@@ -621,6 +622,11 @@ try {
         $calls.result = 1
         $result = & $helper -Action set-brightness -Value 10 | ConvertFrom-Json
         if ($calls.writes -ne 2 -or $result.brightness.available) { throw "WMI error treated as success" }
+        $calls.result = $null
+        $result = & $helper -Action set-brightness -Value 10 | ConvertFrom-Json
+        if ($calls.writes -ne 3 -or $calls.reads -ne 3 -or $result.brightness.value -ne 10) {
+            throw "A void WMI setter must still be verified through actual brightness"
+        }
     }
     $currentHead = "a" * 40
     $targetHead = "b" * 40
