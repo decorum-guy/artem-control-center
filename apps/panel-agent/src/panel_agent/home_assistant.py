@@ -5,8 +5,10 @@ import json
 import logging
 import math
 import re
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urlparse, urlunparse
 
@@ -108,6 +110,7 @@ class HomeAssistantAdapter:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.command_clock = HACommandClock(self._clock)
         self._command_activity: dict[str, dict] = {}
+        self._cache_write_failed = False
         self._load_cache()
 
     @property
@@ -1176,20 +1179,38 @@ class HomeAssistantAdapter:
         if not self._settings.state_cache_path or not self._observed_at:
             return
         path = Path(self._settings.state_cache_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps(
-                {
-                    "observedAt": self._observed_at.isoformat(),
-                    "states": self._states,
-                    "lightUsage": self._light_usage,
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-        temporary.replace(path)
+        # A Windows reader may temporarily deny replacement. Cache persistence
+        # must not terminate reconciliation or interrupt live HA notifications.
+        temporary: Path | None = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".",
+                suffix=".tmp", delete=False,
+            ) as output:
+                temporary = Path(output.name)
+                json.dump(
+                    {
+                        "observedAt": self._observed_at.isoformat(),
+                        "states": self._states,
+                        "lightUsage": self._light_usage,
+                    },
+                    output, ensure_ascii=False,
+                )
+            temporary.replace(path)
+            temporary = None
+        except OSError as exc:
+            if not self._cache_write_failed:
+                LOGGER.warning("HA state cache publication failed (%s)", type(exc).__name__)
+            self._cache_write_failed = True
+        else:
+            if self._cache_write_failed:
+                LOGGER.info("HA state cache publication recovered")
+            self._cache_write_failed = False
+        finally:
+            if temporary is not None:
+                with suppress(OSError):
+                    temporary.unlink()
 
     def _record_light_selection(self, old: Dict[str, Any] | None, new: Dict[str, Any] | None) -> None:
         if not old or not new or new.get("state") != "on":
