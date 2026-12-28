@@ -5,10 +5,10 @@ import json
 import logging
 import math
 import re
-from contextlib import suppress
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urlparse, urlunparse
 
@@ -66,6 +66,7 @@ _YANDEX_SCENARIO_SUBSCRIPTION_ID = 3
 _PANEL_BRIGHTNESS_SUBSCRIPTION_ID = 4
 _NATIVE_DEVICES_SUBSCRIPTION_ID = 5
 _MAX_PRE_ACK_EVENTS = 16
+_CACHE_RETRY_DELAYS = (0.025, 0.075, 0.15)
 YandexIntentHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
 
@@ -94,6 +95,17 @@ class HomeAssistantAdapter:
         self._latency_ms: Optional[int] = None
         self._task: Optional[asyncio.Task[None]] = None
         self._stale_task: Optional[asyncio.Task[None]] = None
+        self._last_poll_at: datetime | None = None
+        self._last_poll_failure_at: datetime | None = None
+        self._poll_failures = 0
+        self._cache_generation = 0
+        self._cache_writer = threading.Lock()
+        self._cache_saved_at: datetime | None = None
+        self._cache_observed_at: datetime | None = None
+        self._cache_failure_at: datetime | None = None
+        self._cache_failures = 0
+        self._cache_retries = 0
+        self._cache_error: str | None = None
         self._panel_mode = panel_mode
         self._on_change = on_change
         self._yandex_scenario_handler: Callable[[dict[str, Any]], None] | None = None
@@ -110,7 +122,6 @@ class HomeAssistantAdapter:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.command_clock = HACommandClock(self._clock)
         self._command_activity: dict[str, dict] = {}
-        self._cache_write_failed = False
         self._load_cache()
 
     @property
@@ -235,6 +246,12 @@ class HomeAssistantAdapter:
             await self._mark_cached_or_unavailable()
         self._task = asyncio.create_task(self._subscribe_forever())
         self._stale_task = asyncio.create_task(self._watch_staleness())
+        self._stale_task.add_done_callback(self._poller_stopped)
+
+    def _poller_stopped(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled():
+            task.exception()  # Consume without logging exception text or payloads.
+            LOGGER.error("HA reconciliation stopped unexpectedly")
 
     async def close(self) -> None:
         if self._task:
@@ -271,6 +288,7 @@ class HomeAssistantAdapter:
         self._latency_ms = int(
             (self._clock() - started).total_seconds() * 1000
         )
+        await self._save_cache()
         await self._notify_change()
 
     async def fetch_entity(self, entity_id: str) -> dict[str, Any]:
@@ -294,7 +312,7 @@ class HomeAssistantAdapter:
         sanitized = _sanitize_state(entity_id, payload)
         self._record_light_selection(self._states.get(entity_id), sanitized)
         self._states[entity_id] = sanitized
-        self._save_cache()
+        await self._save_cache()
         await self._notify_change()
         return dict(sanitized)
 
@@ -368,7 +386,7 @@ class HomeAssistantAdapter:
         self._observed_at = self._clock()
         if self._transport_is_live():
             self._source = "live"
-        self._save_cache()
+        await self._save_cache()
         await self._notify_change()
         return True
 
@@ -607,6 +625,21 @@ class HomeAssistantAdapter:
                         "commandClock": self.command_clock.diagnostics(),
                         "commandActivity": dict(self._command_activity),
                         "lastSuccessfulRestAt": _iso(self._last_successful_rest_at),
+                        "reconciliation": {
+                            "running": self._stale_task is not None and not self._stale_task.done(),
+                            "lastAttemptAt": _iso(self._last_poll_at),
+                            "lastFailureAt": _iso(self._last_poll_failure_at),
+                            "consecutiveFailures": self._poll_failures,
+                        },
+                        "stateCache": {
+                            "enabled": bool(self._settings.state_cache_path),
+                            "lastSavedAt": _iso(self._cache_saved_at),
+                            "observedAt": _iso(self._cache_observed_at),
+                            "lastFailureAt": _iso(self._cache_failure_at),
+                            "lastError": self._cache_error,
+                            "consecutiveFailures": self._cache_failures,
+                            "retries": self._cache_retries,
+                        },
                         "lastTransportConnectedAt": _iso(
                             self._last_transport_connected_at
                         ),
@@ -1043,8 +1076,9 @@ class HomeAssistantAdapter:
         was_stale = self._is_stale()
         interval = max(1.0, min(15.0, self._settings.ha_stale_after_seconds / 3))
         while True:
+            await asyncio.sleep(interval)
+            self._last_poll_at = self._clock()
             try:
-                await asyncio.sleep(interval)
                 # The WebSocket is the fast path, but a live connection can
                 # still miss an individual state_changed event. Reconcile
                 # the complete allow-listed snapshot on the existing bounded
@@ -1055,12 +1089,24 @@ class HomeAssistantAdapter:
                 except (httpx.HTTPError, ValueError):
                     if not self._transport_is_live():
                         await self._mark_cached_or_unavailable()
+                    self._poll_failed("snapshot")
+                else:
+                    self._poll_failures = 0
                 stale = self._is_stale()
                 if stale != was_stale:
                     was_stale = stale
                     await self._notify_change()
             except asyncio.CancelledError:
                 raise
+            except Exception:
+                # A bad sample or a consumer callback must not kill future polls.
+                self._poll_failed("iteration")
+
+    def _poll_failed(self, stage: str) -> None:
+        self._last_poll_failure_at = self._clock()
+        self._poll_failures += 1
+        if self._poll_failures == 1:
+            LOGGER.warning("HA reconciliation failed (%s); continuing on schedule", stage)
 
     def _replace_states(self, payload: Iterable[Any]) -> None:
         allowlist = set(WATCHED_ENTITIES)
@@ -1072,7 +1118,6 @@ class HomeAssistantAdapter:
         self._record_light_selection(self._states.get(LIGHT_STRIP_ENTITY), next_states.get(LIGHT_STRIP_ENTITY))
         self._states = next_states
         self._observed_at = self._clock()
-        self._save_cache()
 
     def _is_stale(self) -> bool:
         if self._transport_is_live():
@@ -1170,47 +1215,76 @@ class HomeAssistantAdapter:
                  if isinstance(value.get("lastSelectionOrder", 0), int)), default=0
             )
             self._observed_at = datetime.fromisoformat(payload["observedAt"])
+            self._cache_observed_at = self._observed_at
             self._source = "cached" if self._states else "unavailable"
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
             self._states = {}
             self._observed_at = None
 
-    def _save_cache(self) -> None:
+    async def _save_cache(self) -> None:
         if not self._settings.state_cache_path or not self._observed_at:
             return
         path = Path(self._settings.state_cache_path)
-        # A Windows reader may temporarily deny replacement. Cache persistence
-        # must not terminate reconciliation or interrupt live HA notifications.
-        temporary: Path | None = None
+        self._cache_generation += 1
+        generation = self._cache_generation
+        observed = self._observed_at
+        # Freeze the allow-listed snapshot before yielding to a concurrent WS/REST update.
         try:
+            data = json.dumps({
+                "observedAt": observed.isoformat(),
+                "states": self._states,
+                "lightUsage": self._light_usage,
+            }, ensure_ascii=False)
+            for attempt in range(len(_CACHE_RETRY_DELAYS) + 1):
+                if generation != self._cache_generation:
+                    return
+                try:
+                    await asyncio.to_thread(self._write_cache, path, data, generation)
+                    break
+                except OSError as exc:
+                    locked = isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33)
+                    if not locked or attempt == len(_CACHE_RETRY_DELAYS):
+                        raise
+                    self._cache_retries += 1
+                    await asyncio.sleep(_CACHE_RETRY_DELAYS[attempt])
+        except (OSError, ValueError, TypeError) as exc:
+            if generation != self._cache_generation:
+                return
+            self._cache_failure_at = self._clock()
+            self._cache_failures += 1
+            code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+            self._cache_error = f"io_{code}" if isinstance(code, int) else "write_failed"
+            if self._cache_failures == 1:
+                LOGGER.warning("HA state cache save failed (%s); polling continues", self._cache_error)
+            return
+        if generation == self._cache_generation:
+            if self._cache_failures:
+                LOGGER.info("HA state cache recovered")
+            self._cache_failures = 0
+            self._cache_saved_at = self._clock()
+            self._cache_observed_at = observed
+
+    def _write_cache(self, path: Path, data: str, generation: int) -> None:
+        # Cancellation cannot stop a worker thread. Keep serialization in the worker
+        # so even a cancelled writer cannot replace a newer snapshot after it commits.
+        with self._cache_writer:
+            if generation != self._cache_generation:
+                return
             path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".",
-                suffix=".tmp", delete=False,
-            ) as output:
-                temporary = Path(output.name)
-                json.dump(
-                    {
-                        "observedAt": self._observed_at.isoformat(),
-                        "states": self._states,
-                        "lightUsage": self._light_usage,
-                    },
-                    output, ensure_ascii=False,
-                )
-            temporary.replace(path)
-            temporary = None
-        except OSError as exc:
-            if not self._cache_write_failed:
-                LOGGER.warning("HA state cache publication failed (%s)", type(exc).__name__)
-            self._cache_write_failed = True
-        else:
-            if self._cache_write_failed:
-                LOGGER.info("HA state cache publication recovered")
-            self._cache_write_failed = False
-        finally:
-            if temporary is not None:
-                with suppress(OSError):
-                    temporary.unlink()
+            file = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False,
+            )
+            temporary = Path(file.name)
+            committed = False
+            try:
+                with file:
+                    file.write(data)
+                if generation == self._cache_generation:
+                    temporary.replace(path)
+                    committed = True
+            finally:
+                if not committed:
+                    temporary.unlink(missing_ok=True)
 
     def _record_light_selection(self, old: Dict[str, Any] | None, new: Dict[str, Any] | None) -> None:
         if not old or not new or new.get("state") != "on":
