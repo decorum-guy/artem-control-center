@@ -269,3 +269,28 @@ Disable local Edge actions and show diagnostics.
 6. Build verified HA backups.
 7. Never run HA on Samsung laptop.
 8. Plan a separate compact server as future infrastructure.
+
+## Atomic cache publication on Windows
+
+On 28 December 2026 the panel served a newer HA sample in memory while its last
+published file had stopped advancing. The sibling staging file contained the
+newer timestamp. In a separate Windows temporary directory an ordinary Python
+reader holding the target open caused replacement to fail with WinError 5.
+The original file survived. The process holding the live file at that instant
+was not recorded.
+
+An optional disk cache cannot be a dependency of the HA watcher or WebSocket
+event handler. Keep the previous complete file on an I/O failure and publish the
+latest confirmed observation on the next regular update. Never treat a temporary
+file, a fresh file modification time or a cache error as device confirmation.
+Windows readers should share delete access so the writer can replace the name
+while they finish reading the old snapshot.
+
+The Samsung build from ASUS (85c8ad9) freezes the observed snapshot before
+moving file I/O off the event loop. On access or sharing violations it waits
+25, 75 and 150 ms between attempts. A newer observation supersedes pending
+retries, including when both observations have the same timestamp. A failed
+consumer callback cannot stop the next scheduled REST reconciliation.
+Inspect transport.reconciliation and transport.stateCache separately from
+transport.lastSuccessfulRestAt. An active WebSocket alone does not establish
+that the cache file is current.
