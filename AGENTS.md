@@ -360,6 +360,8 @@ Mac success не является Windows hardware acceptance. Hardware-dependen
 
 ## 16. Development workflow
 
+Перед дополнительным тестом определи, какое решение зависит от результата. Если ответ уже получен, переходи к следующему шагу по [правилам проверки](RULES.md#1-сначала-evidence-потом-изменения).
+
 Перед кодом:
 
 1. Прочитать README, AGENTS и профильные docs.
