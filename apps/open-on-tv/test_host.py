@@ -12,6 +12,55 @@ import host
 
 
 class BridgeTest(unittest.TestCase):
+    @patch("host.subprocess.run")
+    def test_youtube_video_handoff(self, run):
+        run.return_value = subprocess.CompletedProcess([], 0, b'{"outcome":"app-open","linkRequested":true}\n200')
+        target = "https://www.youtube.com/watch?v=abcdEF-12_3"
+        for url, suffix in [
+            (target + "&t=8685s&si=private", "&t=8685s"),
+            ("https://youtu.be/abcdEF-12_3?si=private&t=2h24m45s", "&t=2h24m45s"),
+            ("https://m.youtube.com/watch?list=xyz&v=abcdEF-12_3#t=72", "&t=72"),
+            ("https://youtube.com/shorts/abcdEF-12_3?feature=share", ""),
+            ("https://www.youtube.com/live/abcdEF-12_3", ""),
+            ("https://www.youtube.com/embed/abcdEF-12_3?start=50", "&t=50"),
+            (target + "&t=12%26unexpected%3Dparameter", ""),
+        ]:
+            with self.subTest(url=url):
+                run.reset_mock()
+                self.assertEqual(host.dispatch({"url": url}), "sent")
+                run.assert_called_once()
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]),
+                                 {"action": "open-link", "app": "youtube", "url": target + suffix})
+                self.assertNotIn("abcdEF", repr(run.call_args.args))
+
+    @patch("host.subprocess.run")
+    def test_other_urls_keep_browser(self, run):
+        run.return_value = subprocess.CompletedProcess([], 0, b'{"outcome":"app-open","linkRequested":true}\n200')
+        for url in [
+            "https://youtube.com.evil.example/watch?v=abcdEF-12_3",
+            "https://notyoutu.be/abcdEF-12_3",
+            "https://youtube.com:8080/watch?v=abcdEF-12_3",
+            "https://www.youtube.com/@channel",
+            "https://youtube.com/playlist?list=abcdEF-12_3",
+            "https://youtube.com/watch?v=short",
+            "https://youtube.com/watch?v=abcdEF-12_3&v=12345678901",
+            "https://youtu.be/abcdEF-12_3/other",
+            "https://example.com/?next=https://youtu.be/abcdEF-12_3",
+        ]:
+            with self.subTest(url=url):
+                self.assertEqual(host.dispatch({"url": url}), "app-open")
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]),
+                                 {"action": "open-link", "app": "browser", "url": url})
+
+    @patch("host.subprocess.run")
+    def test_youtube_never_retries_in_browser(self, run):
+        for raw in [b'{"outcome":"app-open","linkRequested":false}\n200', b'{"outcome":"unconfirmed"}\n502']:
+            run.reset_mock()
+            run.return_value = subprocess.CompletedProcess([], 0, raw)
+            self.assertEqual(host.dispatch({"url": "https://youtu.be/abcdEF-12_3"}), "unconfirmed")
+            run.assert_called_once()
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["app"], "youtube")
+
     def test_permissions_and_identity(self):
         manifest = json.loads((Path(__file__).parent / "extension/manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], "Открыть на ТВ")

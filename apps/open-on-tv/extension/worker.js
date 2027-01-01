@@ -1,5 +1,13 @@
 const title = "Открыть на ТВ";
 const menu = "open-link-on-tv";
+const voiceHint = chrome.runtime.getManifest().action.default_title.slice(title.length);
+const voiceGroups = [
+  ["Продолжить", ["Смотрим дальше", "Выключи паузу на телевизоре"]],
+  ["Поставить на паузу", [
+    "Стоп-кадр", "Пауза на телевизоре", "Пауза на телеке", "Кинопауза", "Пауза ТВ",
+    "Телек на паузу", "Замри, телек", "Прервемся", "Останови просмотр", "Включи паузу на телевизоре"
+  ]]
+];
 const messages = {
   pending: "Отправляю ссылку…",
   "app-open": "Ссылка передана браузеру ТВ. Если видна старая адресная строка, закройте её кнопкой «Назад»",
@@ -17,6 +25,17 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: menu, title, contexts: ["link"], targetUrlPatterns: ["http://*/*", "https://*/*"]
   });
+  // Read-only help belongs to the toolbar, never to the page or a link.
+  const parentId = "alice-playback";
+  chrome.contextMenus.create({id: parentId, title: "Команды Алисы", contexts: ["action"]});
+  for (const [index, [label, phrases]] of voiceGroups.entries()) {
+    const item = {parentId, contexts: ["action"], enabled: false};
+    if (index) chrome.contextMenus.create({...item, id: "alice-divider", type: "separator"});
+    chrome.contextMenus.create({...item, id: "alice-group-" + index, title: label});
+    phrases.forEach((phrase, i) => chrome.contextMenus.create({
+      ...item, id: "alice-" + index + "-" + i, title: "«Алиса, " + phrase[0].toLowerCase() + phrase.slice(1) + "»"
+    }));
+  }
 });
 
 function feedback(tabId, status) {
@@ -26,7 +45,7 @@ function feedback(tabId, status) {
   return Promise.allSettled([
     chrome.action.setBadgeBackgroundColor({ tabId, color: waiting ? "#3451AC" : dispatched ? "#236495" : "#B52828" }),
     chrome.action.setBadgeText({ tabId, text: waiting ? "…" : dispatched ? "↗" : "!" }),
-    chrome.action.setTitle({ tabId, title: title + " — " + messages[status] })
+    chrome.action.setTitle({ tabId, title: title + " — " + messages[status] + voiceHint })
   ]);
 }
 
