@@ -1,0 +1,24 @@
+--- a/stage.py
++++ b/stage.py
+@@ -25,5 +25,6 @@
+ GATE = "defer-restore-until-reboot"
+ ROUTE = "tv17_route"
+-ROUTE_FILES = ("__init__.py", "channel.py", "commission.py", "envelope.py", "executor.py", "vault.py")
++ROUTE_FILES = ("__init__.py", "channel.py", "cng17.py", "commission.py", "envelope.py",
++               "executor.py", "route17.py", "vault.py")
+ LEGACY_VAR = "_samsung_previous_executor_route_anchor"
+ SOURCE_COUNT, LIVE_COUNT = 992, 1007
+@@ -252,5 +253,12 @@
+             if isinstance(node, ast.Import):
+                 dependencies = [handle.name for handle in node.names]
+-            elif isinstance(node, ast.ImportFrom) and not node.level:
++            elif isinstance(node, ast.ImportFrom) and node.level:
++                # The isolated launcher only sees the modules recorded in the receipt.
++                # Check both "from . import x" and "from .x import name" before activation.
++                names = [node.module] if node.module else [alias.name for alias in node.names]
++                need(node.level == 1 and all(n + ".py" in ROUTE_FILES for n in names),
++                     "route-relative-dependency")
++                continue
++            elif isinstance(node, ast.ImportFrom):
+                 dependencies = [node.module]
+             else:
