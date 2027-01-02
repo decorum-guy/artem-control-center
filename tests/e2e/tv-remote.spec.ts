@@ -4,7 +4,8 @@ import { join } from "node:path";
 
 const dir = process.env.TV_REVIEW_DIR || "artifacts/tv-control-review";
 const online = { availability: "online", screen: "on", vpn: true, volume: 30, muted: false,
-  apps: [{ id: "youtube", label: "YouTube", links: true }, { id: "browser", label: "Яндекс Браузер", links: true }] };
+  apps: [{ id: "youtube", label: "YouTube", links: true },
+    { id: "browser", label: "Браузер TV Lite", shortLabel: "TV Lite", links: true }] };
 const item = { instanceId: "owner.television", widgetType: "home.television", visibility: "visible",
   placement: { x: 0, y: 1, w: 5, h: 4 }, sizeVariant: "standard", config: {} };
 const coffee = { instanceId: "owner.coffee", widgetType: "home.coffee-machine", visibility: "visible",
@@ -656,9 +657,12 @@ test("compact TV lines up with the kettle and exposes the quick actions", async 
         expect(Math.abs(geometry.audioDelta)).toBeLessThan(1);
         expect(geometry.controlsOverflow).toBeLessThanOrEqual(0);
       }).toPass({ timeout: 5000 });
+      const browser = widget.getByRole("button", { name: "Браузер TV Lite" });
+      await expect(browser).toHaveText("TV Lite");
+      await expect(widget.getByRole("button", { name: "YouTube" })).toHaveText("YouTube");
       if (!commands.length) {
         await expect(widget.getByText("VPN выключен", { exact: true })).toBeVisible();
-        await widget.getByRole("button", { name: "Яндекс Браузер" }).click();
+        await browser.click();
         await expect(widget.getByText("Приложение открыто.")).toBeVisible();
         await widget.getByRole("button", { name: "Подключить VPN через Happ" }).click();
       }
@@ -667,10 +671,14 @@ test("compact TV lines up with the kettle and exposes the quick actions", async 
       await shot(page, orientation + "-" + theme + "-compact-kettle-and-tv");
       await widget.getByRole("button", { name: "Полный пульт" }).click();
       const remotePanel = page.getByRole("region", { name: "Управление телевизором" });
+      await expect(remotePanel.getByRole("button", { name: "Браузер TV Lite" })).toHaveText("Браузер TV Lite");
       await expect(remotePanel.getByRole("slider", { name: "Громкость" })).toBeEnabled();
       await expect(remotePanel.getByRole("button", { name: "Подключить VPN через Happ" })).toBeEnabled();
       await expect(remotePanel.getByText("VPN включён", { exact: true })).toBeVisible();
     }
   }
   expect(commands).toEqual([{ action: "open-app", app: "browser" }, { action: "vpn-connect" }]);
+  status = { ...status, apps: status.apps.map(app => ({ ...app, shortLabel: " " })) };
+  await page.reload();
+  await expect(page.getByTestId("television-widget").getByRole("button", { name: "Браузер TV Lite" })).toHaveText("Браузер");
 });

@@ -239,7 +239,9 @@ export function TelevisionWidget({ interactive }: { interactive: boolean }) {
     <div className="tv-widget-actions">
       {shortcuts.map((app) => <Button key={app.id} aria-label={app.label}
         onClick={() => { void controller.send({ action: "open-app", app: app.id }); }}
-        disabled={!controller.remoteStatus} aria-disabled={controller.pending !== null || undefined}>{app.id === "browser" ? "Яндекс" : app.label}</Button>)}
+        disabled={!controller.remoteStatus} aria-disabled={controller.pending !== null || undefined}>
+        {app.shortLabel?.trim() || (app.id === "browser" ? "Браузер" : app.label)}
+      </Button>)}
       <HappButton controller={controller} />
       <Button className="tv-open" onClick={() => setOpen(true)} disabled={!interactive}>Полный пульт <Icon name="chevron-right" /></Button>
     </div>
